@@ -4,7 +4,7 @@ import {getFirestore,doc,collection,onSnapshot,setDoc,addDoc,updateDoc,writeBatc
   from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 
 /* ---------- ÉTAT ---------- */
-const VERSION="v23";
+const VERSION="v24";
 const CONFIGURED=firebaseConfig.apiKey&&!String(firebaseConfig.apiKey).startsWith("COLLER");
 let db,stateRef,logCol,noticeCol;
 let ROSTER=null;            // { players:[{id,tile}], zones:[{id,name}] } (public)
@@ -156,7 +156,7 @@ function refreshItems(){
 function sendRequest(f){
   const cid=ME.cid,sk=f.si>=0?ME.data.skills[f.si]:null,b=writeBatch(db);
   const counted=!!(sk&&sk.max>0);
-  b.set(doc(logCol),{t:serverTimestamp(),kind:"req",cid,si:sk?f.si:null,skill:sk?sk.n:null,target:f.target||"",place:f.place||"",note:f.note||"",status:"pending",reply:"",counted});
+  b.set(doc(logCol),{t:serverTimestamp(),kind:"req",cid,si:sk?f.si:null,skill:sk?sk.n:null,target:f.target||"",place:f.place||"",note:f.note||"",auto:!!f.auto,status:"pending",reply:"",counted});
   if(counted)b.set(stateRef,{skills:{[skey(cid,f.si)]:increment(1)}},{merge:true});
   commit(b);
 }
@@ -226,7 +226,7 @@ function reqLines(l){
   const bits=[];
   if(l.target)bits.push("→ "+pname(l.target));
   if(l.place)bits.push(zname(l.place));
-  return `<span>${esc(pname(l.cid))} · ${esc(l.skill||"Demande libre")}</span>`+(bits.length?`<small>${esc(bits.join(" · "))}</small>`:"")+(l.note?`<small>« ${esc(l.note)} »</small>`:"");
+  return `<span>${esc(pname(l.cid))} · ${esc(l.skill||"Demande libre")}</span>`+(bits.length?`<small>${esc(bits.join(" · "))}</small>`:"")+(l.note&&!(l.auto&&ME.role==="player")?`<small>« ${esc(l.note)} »</small>`:"");
 }
 const STAT={pending:"En attente",done:"Traité",refused:"Refusé"};
 
@@ -424,7 +424,7 @@ document.addEventListener("click",e=>{
       const k=+i,sk=ME.data.skills[k];
       if(!CONFIGURED){toast("Base de données non configurée.");break}
       if(used(ME.cid,k)>=sk.max){toast("Plus d'usage disponible.");break}
-      sendRequest({si:k,target:"",place:"",note:sk.callNote||"Veut te voir en privé pour utiliser cette compétence : viens l'assister."});
+      sendRequest({si:k,auto:true,target:"",place:"",note:sk.callNote||"Veut te voir en privé pour utiliser cette compétence : viens l'assister."});
       toast("Le MJ est prévenu, il vient te voir");break}
     case "send":{const v=id=>($(id)?.value||"").trim(),f={si:sheet.i,target:v("f-target"),place:v("f-place"),note:v("f-note")};
       const sk=f.si>=0?ME.data.skills[f.si]:null;
