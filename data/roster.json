@@ -1,0 +1,54 @@
+{
+   "players" : [
+      {
+         "id" : "c1",
+         "tile" : "Baron Mathys"
+      },
+      {
+         "id" : "c2",
+         "tile" : "Seigneur Abde"
+      },
+      {
+         "id" : "c3",
+         "tile" : "Frère Alex"
+      },
+      {
+         "id" : "c4",
+         "tile" : "Dame Élisa"
+      },
+      {
+         "id" : "c5",
+         "tile" : "Maître Agathe"
+      },
+      {
+         "id" : "c6",
+         "tile" : "Gaëtan le Corbeau"
+      },
+      {
+         "id" : "c7",
+         "tile" : "Jessica la Ménestrelle"
+      }
+   ],
+   "zones" : [
+      {
+         "id" : "z1",
+         "name" : "La Grande Salle"
+      },
+      {
+         "id" : "z2",
+         "name" : "La Chapelle"
+      },
+      {
+         "id" : "z3",
+         "name" : "L'Officine"
+      },
+      {
+         "id" : "z4",
+         "name" : "Le Cabinet Privé"
+      },
+      {
+         "id" : "z5",
+         "name" : "L'Armurerie"
+      }
+   ]
+}

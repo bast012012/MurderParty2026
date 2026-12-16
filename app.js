@@ -1,0 +1,348 @@
+import {firebaseConfig} from "./config.js";
+import {initializeApp} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
+import {getFirestore,doc,collection,onSnapshot,setDoc,addDoc,updateDoc,writeBatch,serverTimestamp,increment,deleteField,query,orderBy,limit,where,getDocs}
+  from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+
+/* ---------- ÉTAT ---------- */
+const CONFIGURED=firebaseConfig.apiKey&&!String(firebaseConfig.apiKey).startsWith("COLLER");
+let db,stateRef,logCol;
+let ROSTER=null;            // { players:[{id,tile}], zones:[{id,name}] } (public)
+let ME=null;                // { role:"mj"|"player", cid, data }
+let ST={skills:{},items:{},inv:{}};   // état partagé de la partie
+let LOG=[];                 // historique (MJ : tout, joueur : ses demandes)
+let view={s:"home"},sheet=null,toastTarget=null;
+const $=id=>document.getElementById(id);
+const esc=t=>String(t??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const pname=cid=>ROSTER.players.find(p=>p.id===cid)?.tile||cid;
+const zname=id=>ROSTER.zones.find(z=>z.id===id)?.name||"";
+const skey=(cid,i)=>`${cid}_${i}`;
+const used=(cid,i)=>ST.skills[skey(cid,i)]||0;
+const invOf=cid=>ST.inv[cid]||[];
+const SC=()=>ME.data;                       // scénario complet (MJ uniquement)
+const char=id=>SC().CHARACTERS.find(c=>c.id===id);
+const zone=id=>SC().ZONES.find(z=>z.id===id);
+const allSpots=()=>SC().ZONES.flatMap(z=>z.spots.map(s=>({...s,zid:z.id})));
+const spot=id=>allSpots().find(s=>s.id===id);
+const label=s=>s.k==="obj"?s.name:s.place;
+const when=l=>{const d=l.t?.toDate?l.t.toDate():new Date();return d.toLocaleTimeString("fr-FR",{hour:"2-digit",minute:"2-digit"})};
+const ms=l=>l.t?.toMillis?l.t.toMillis():Date.now();
+const pending=()=>LOG.filter(l=>l.kind==="req"&&l.status==="pending");
+
+/* ---------- CHIFFREMENT (AES-256-CBC, format openssl enc -pbkdf2) ---------- */
+async function decrypt(buf,pass){
+  const b=new Uint8Array(buf);
+  if(b.length<32)throw new Error("short");
+  const salt=b.slice(8,16),ct=b.slice(16);
+  const km=await crypto.subtle.importKey("raw",new TextEncoder().encode(pass),"PBKDF2",false,["deriveBits"]);
+  const bits=new Uint8Array(await crypto.subtle.deriveBits({name:"PBKDF2",salt,iterations:100000,hash:"SHA-256"},km,384));
+  const key=await crypto.subtle.importKey("raw",bits.slice(0,32),"AES-CBC",false,["decrypt"]);
+  const pt=await crypto.subtle.decrypt({name:"AES-CBC",iv:bits.slice(32,48)},key,ct);
+  return JSON.parse(new TextDecoder().decode(pt));
+}
+async function tryLogin(raw){
+  const code=raw.trim().toUpperCase().replace(/\s+/g,"");
+  if(!code)return null;
+  for(const f of ["mj",...ROSTER.players.map(p=>p.id)]){
+    try{
+      const r=await fetch(`data/${f}.enc`,{cache:"no-cache"});if(!r.ok)continue;
+      const d=await decrypt(await r.arrayBuffer(),code);
+      return f==="mj"?{role:"mj",data:d,code}:{role:"player",cid:f,data:d,code};
+    }catch(e){}
+  }
+  return null;
+}
+
+/* ---------- SON / ALERTES ---------- */
+let AC=null;
+function unlockAudio(){try{AC=AC||new(window.AudioContext||window.webkitAudioContext)();AC.resume()}catch(e){}}
+function beep(){
+  if(!AC)return;
+  try{const o=AC.createOscillator(),g=AC.createGain();o.frequency.value=660;o.connect(g);g.connect(AC.destination);
+    g.gain.setValueAtTime(.25,AC.currentTime);g.gain.exponentialRampToValueAtTime(.001,AC.currentTime+.6);o.start();o.stop(AC.currentTime+.6)}catch(e){}
+}
+let toastTimer=0;
+function toast(text,target,sound){
+  const t=$("toast");t.textContent=text;t.hidden=false;toastTarget=target||null;
+  clearTimeout(toastTimer);toastTimer=setTimeout(()=>{t.hidden=true},8000);
+  if(sound){beep();try{navigator.vibrate&&navigator.vibrate([200,100,200])}catch(e){}}
+}
+function updateTitle(){const n=ME?.role==="mj"?pending().length:0;document.title=(n?`(${n}) `:"")+"Murder Party 2026"}
+
+/* ---------- ÉCRITURES ---------- */
+const fail=e=>{console.error(e);toast("Envoi impossible : vérifie la connexion.")};
+function logEntry(b,text){b.set(doc(logCol),{t:serverTimestamp(),kind:"mj",text})}
+function commit(b){b.commit().catch(fail)}
+function pickItem(sid,cid){
+  const s=spot(sid),b=writeBatch(db);
+  b.set(stateRef,{items:{[sid]:{s:"taken",by:cid}},inv:{[cid]:[...invOf(cid),s.name]}},{merge:true});
+  logEntry(b,`${pname(cid)} récupère « ${s.name} » (${zname(s.zid)})`);commit(b);
+}
+function destroyItem(sid){
+  const s=spot(sid),b=writeBatch(db);
+  b.set(stateRef,{items:{[sid]:{s:"destroyed"}}},{merge:true});
+  logEntry(b,`« ${s.name} » est détruit (${zname(s.zid)})`);commit(b);
+}
+function restoreItem(sid){
+  const s=spot(sid),st=ST.items[sid],b=writeBatch(db),patch={items:{[sid]:deleteField()}};
+  if(st?.s==="taken"){const a=[...invOf(st.by)],i=a.indexOf(s.name);if(i>-1)a.splice(i,1);patch.inv={[st.by]:a}}
+  b.set(stateRef,patch,{merge:true});logEntry(b,`« ${s.name} » est remis en place (${zname(s.zid)})`);commit(b);
+}
+function dropInv(cid,i){
+  const a=[...invOf(cid)],n=a.splice(i,1)[0],b=writeBatch(db);
+  b.set(stateRef,{inv:{[cid]:a}},{merge:true});logEntry(b,`${pname(cid)} perd « ${n} »`);commit(b);
+}
+function giveInv(cid,i,to){
+  const a=[...invOf(cid)],n=a.splice(i,1)[0],b=writeBatch(db);
+  b.set(stateRef,{inv:{[cid]:a,[to]:[...invOf(to),n]}},{merge:true});
+  logEntry(b,`« ${n} » passe de ${pname(cid)} à ${pname(to)}`);commit(b);
+}
+function setUsed(cid,i,val){
+  const sk=char(cid).skills[i],b=writeBatch(db);
+  b.set(stateRef,{skills:{[skey(cid,i)]:val}},{merge:true});
+  logEntry(b,`MJ : ${sk.n} de ${pname(cid)} → ${sk.max-val}/${sk.max} restant`);commit(b);
+}
+function answerReq(id,status,reply){
+  const l=LOG.find(x=>x.id===id),b=writeBatch(db);
+  b.update(doc(db,"log",id),{status,reply});
+  if(status==="refused"&&l.si!=null&&l.cid&&ST.skills[skey(l.cid,l.si)]>0&&l.counted)b.set(stateRef,{skills:{[skey(l.cid,l.si)]:increment(-1)}},{merge:true});
+  commit(b);
+}
+async function resetAll(){
+  try{
+    const snap=await getDocs(logCol);
+    for(let i=0;i<snap.docs.length;i+=400){const b=writeBatch(db);snap.docs.slice(i,i+400).forEach(d=>b.delete(d.ref));await b.commit()}
+    await setDoc(stateRef,{skills:{},items:{},inv:{}});
+    await addDoc(logCol,{t:serverTimestamp(),kind:"mj",text:"Partie remise à zéro"});
+  }catch(e){fail(e)}
+}
+function sendRequest(f){
+  const cid=ME.cid,sk=f.si>=0?ME.data.skills[f.si]:null,b=writeBatch(db);
+  const counted=!!(sk&&sk.max>0);
+  b.set(doc(logCol),{t:serverTimestamp(),kind:"req",cid,si:sk?f.si:null,skill:sk?sk.n:null,target:f.target||"",place:f.place||"",note:f.note||"",status:"pending",reply:"",counted});
+  if(counted)b.set(stateRef,{skills:{[skey(cid,f.si)]:increment(1)}},{merge:true});
+  commit(b);
+}
+
+/* ---------- ÉCOUTE TEMPS RÉEL ---------- */
+function listen(){
+  onSnapshot(stateRef,snap=>{
+    const d=snap.data()||{};ST={skills:d.skills||{},items:d.items||{},inv:d.inv||{}};draw();
+  },e=>{console.error(e);toast("Base de données inaccessible. Vérifie les règles Firestore.")});
+  const q=ME.role==="mj"?query(logCol,orderBy("t","desc"),limit(400)):query(logCol,where("cid","==",ME.cid));
+  const prev={};let first=true;
+  onSnapshot(q,snap=>{
+    snap.docChanges().forEach(ch=>{
+      const l={id:ch.doc.id,...ch.doc.data()};
+      if(first||ch.doc.metadata.hasPendingWrites){prev[l.id]=l.status;return}
+      if(ME.role==="mj"&&ch.type==="added"&&l.kind==="req")toast(`À traiter : ${pname(l.cid)} · ${l.skill||"demande"}`,"inbox",true);
+      if(ME.role==="player"&&ch.type==="modified"&&prev[l.id]==="pending"&&l.status!=="pending")toast("Réponse du MJ à ta demande",null,true);
+      prev[l.id]=l.status;
+    });
+    first=false;
+    LOG=snap.docs.map(d=>({id:d.id,...d.data()})).sort((a,b)=>ms(b)-ms(a));
+    updateTitle();draw();
+  },e=>{console.error(e);toast("Historique inaccessible. Vérifie les règles Firestore.")});
+}
+
+/* ---------- VUES COMMUNES ---------- */
+function topbar(title,back){return `<div class="top"><button class="back" data-act="go" data-v="${back}" aria-label="Retour">‹</button><h2>${esc(title)}</h2></div>`}
+function skillCard(c,editable){
+  return `<div class="card"><h3>Compétences</h3>`+c.skills.map((s,i)=>{
+    const u=used(c.id,i),left=s.max-u;
+    let ctl="";
+    if(s.max&&editable)ctl=`<div class="pips">${Array.from({length:s.max},(_,j)=>`<button class="pip ${j<u?"used":""}" data-act="pip" data-i="${i}" data-j="${j}" aria-label="Usage ${j+1}">${j<u?"":"●"}</button>`).join("")}</div>`;
+    if(s.max&&!editable)ctl=`<div class="pips">${Array.from({length:s.max},(_,j)=>`<span class="pip ${j<u?"used":""}">${j<u?"":"●"}</span>`).join("")}<button class="use" data-act="use" data-i="${i}" ${left<=0?"disabled":""}>Utiliser</button></div>`;
+    if(!s.max&&!editable)ctl=`<div class="pips"><button class="use" data-act="use" data-i="${i}">Demander au MJ</button></div>`;
+    return `<div class="skill"><div class="sk-head"><span class="sk-name">${esc(s.n)}</span><span class="count">${s.max?`${left}/${s.max}`:"Passif"}</span></div><div class="sk-desc">${esc(s.d)}</div>${ctl}</div>`}).join("")+`</div>`;
+}
+function infoCards(c){
+  return `<div class="card win"><h3>Conditions de victoire</h3><ol>${c.win.map(w=>`<li>${esc(w)}</li>`).join("")}</ol>${c.twist?`<div class="twist">${esc(c.twist)}</div>`:""}</div>
+  <details class="more"><summary>Histoire</summary><div class="body"><p>${esc(c.story)}</p>${c.seen?`<p><b>Vu dans la chapelle :</b> ${esc(c.seen)}</p>`:""}</div></details>
+  <details class="more"><summary>Affinités et relations</summary><div class="body"><ul>${c.rel.map(r=>`<li>${esc(r)}</li>`).join("")}</ul></div></details>`;
+}
+function invCard(cid,editable){
+  const inv=invOf(cid);
+  return `<div class="card"><h3>Inventaire</h3><div class="inv">${inv.length?inv.map((n,i)=>editable?`<button data-act="inv" data-i="${i}">– ${esc(n)}</button>`:`<div>– ${esc(n)}</div>`).join(""):`<div class="none">-</div>`}</div></div>`;
+}
+function reqLines(l){
+  const bits=[];
+  if(l.target)bits.push("→ "+pname(l.target));
+  if(l.place)bits.push(zname(l.place));
+  return `<span>${esc(pname(l.cid))} · ${esc(l.skill||"Demande libre")}</span>`+(bits.length?`<small>${esc(bits.join(" · "))}</small>`:"")+(l.note?`<small>« ${esc(l.note)} »</small>`:"");
+}
+const STAT={pending:"En attente",done:"Traité",refused:"Refusé"};
+
+/* ---------- VUE JOUEUR ---------- */
+function drawPlayer(){
+  const c=ME.data,mine=LOG.filter(l=>l.kind==="req");
+  $("main").innerHTML=`<div class="top"><h2>${esc(c.name)}</h2></div>
+  <div class="eyebrow">${esc(c.role)}${c.secret?` · <span class="secret">${esc(c.secret)}</span>`:""}</div>
+  ${invCard(c.id,false)}${skillCard(c,false)}
+  <button class="big z" data-act="use" data-i="-1"><b>Autre demande au MJ</b><span>Une action qui n'est pas une compétence</span></button>
+  <div class="sec">Mes demandes</div>
+  <div class="list">${mine.length?mine.map(l=>`<div class="req ${l.status}"><time>${when(l)}</time><div class="b">${reqLines(l)}${l.reply?`<small class="rep">MJ : ${esc(l.reply)}</small>`:""}</div><span class="chip ${l.status}">${STAT[l.status]||""}</span></div>`).join(""):`<div class="empty">Aucune demande pour l'instant.</div>`}</div>
+  ${infoCards(c)}
+  <button class="small" data-act="logout">Changer de code</button>`;
+}
+
+/* ---------- VUE MJ ---------- */
+function drawMJ(){
+  const SCN=SC(),n=pending().length;let h="";
+  if(view.s==="home"){
+    h=`<div class="home"><div><div class="eyebrow">Réveillon · Carnet du MJ</div><h1>Murder Party 2026</h1><p>Toi seul vois cet écran.</p></div>
+      <button class="big ${n?"alert":""}" data-act="go" data-v="inbox"><b>À traiter ${n?`<span class="cnt">${n}</span>`:""}</b><span>${n?`${n} demande${n>1?"s":""} de joueurs en attente`:"Aucune demande en attente"}</span></button>
+      <button class="big" data-act="go" data-v="chars"><b>Personnages</b><span>${SCN.CHARACTERS.length} fiches · inventaire et compétences</span></button>
+      <button class="big z" data-act="go" data-v="zones"><b>Zones</b><span>${SCN.ZONES.length} salles · objets et points d'observation</span></button>
+      <div class="pair"><button class="big z" data-act="go" data-v="history"><b>Historique</b><span>${LOG.length} événements</span></button><button class="big z" data-act="go" data-v="memo"><b>Mémo</b><span>Visites, indices, verres</span></button></div>
+      <button class="small" data-act="reset">Remettre la partie à zéro</button><button class="small" data-act="logout">Changer de code</button></div>`;
+  }else if(view.s==="memo"){
+    h=topbar("Mémo MJ","home")+`<div class="memo"><p>${esc(SCN.MEMO.intro)}</p>`+SCN.MEMO.blocks.map(b=>`<h3>${esc(b[0])}</h3><p>${esc(b[1])}</p>`).join("")+`</div>`;
+  }else if(view.s==="inbox"){
+    const pend=pending(),done=LOG.filter(l=>l.kind==="req"&&l.status!=="pending");
+    h=topbar("À traiter","home")+(pend.length?`<div class="list">`+pend.map(reqRow).join("")+`</div>`:`<div class="empty">Rien à traiter.</div>`)+(done.length?`<div class="sec">Déjà traitées</div><div class="list">`+done.map(reqRow).join("")+`</div>`:"");
+  }else if(view.s==="history"){
+    h=topbar("Historique","home")+(LOG.length?`<div class="list">`+LOG.map(l=>l.kind==="req"?reqRow(l):`<div class="req mj"><time>${when(l)}</time><div class="b"><span>${esc(l.text)}</span></div></div>`).join("")+`</div>`:`<div class="empty">Rien pour l'instant.</div>`);
+  }else if(view.s==="chars"){
+    h=topbar("Personnages","home")+`<div class="grid">`+SCN.CHARACTERS.map(c=>{
+      const left=c.skills.reduce((a,s,i)=>a+(s.max?s.max-used(c.id,i):0),0),tot=c.skills.reduce((a,s)=>a+s.max,0);
+      return `<button class="tile" data-act="char" data-v="${c.id}"><b>${esc(c.tile)}</b><small>${esc(c.role)}<br>Usages : ${left}/${tot}</small></button>`}).join("")+`</div>`;
+  }else if(view.s==="char"){
+    const c=char(view.id);
+    h=topbar(c.name,"chars")+`<div class="eyebrow">${esc(c.role)}${c.secret?` · <span class="secret">${esc(c.secret)}</span>`:""}</div>${invCard(c.id,true)}${skillCard(c,true)}${infoCards(c)}`;
+  }else if(view.s==="zones"){
+    h=topbar("Zones","home")+`<div class="list">`+SCN.ZONES.map(z=>{
+      const todo=z.spots.filter(s=>s.k==="obj"&&!ST.items[s.id]).length;
+      return `<button class="row" data-act="zone" data-v="${z.id}"><span class="n">${esc(z.name)}<small>${esc(z.sub)} · ${todo?`${todo} objet${todo>1?"s":""} restant${todo>1?"s":""}`:`${z.spots.length} lieux`}</small></span><span class="chev">›</span></button>`}).join("")+`</div>`;
+  }else if(view.s==="zone"){
+    const z=zone(view.id),obs=z.spots.filter(s=>s.k==="obs"),obj=z.spots.filter(s=>s.k==="obj");
+    h=topbar(z.name,"zones")+`<div class="note"><i>${esc(z.intro)}</i>${z.flair?`<span class="fl">Flair Nocturne (Élisa) : ${esc(z.flair)}</span>`:""}</div>`;
+    if(obj.length)h+=`<div class="sec">Objets</div><div class="list">`+obj.map(spotRow).join("")+`</div>`;
+    if(obs.length)h+=`<div class="sec">À observer</div><div class="list">`+obs.map(spotRow).join("")+`</div>`;
+  }
+  $("main").innerHTML=h;
+}
+function reqRow(l){
+  return `<button class="req ${l.status}" data-act="req" data-v="${l.id}"><time>${when(l)}</time><div class="b">${reqLines(l)}${l.reply?`<small class="rep">Réponse : ${esc(l.reply)}</small>`:""}</div><span class="chip ${l.status}">${STAT[l.status]||""}</span></button>`;
+}
+function spotRow(s){
+  const st=ST.items[s.id];let cls="spot",sub=s.k==="obj"?`<small>${esc(s.place)}</small>`:"";
+  if(st&&st.s==="taken"){cls+=" gone taken";sub=`<small class="st">Ramassé par ${esc(pname(st.by))}</small>`}
+  if(st&&st.s==="destroyed"){cls+=" gone dead";sub=`<small class="st">Détruit</small>`}
+  return `<button class="${cls}" data-act="spot" data-v="${s.id}"><span class="badge ${s.k}">${s.k==="obs"?"Observer":"Objet"}</span><span class="t"><span class="nm">${esc(label(s))}</span>${sub}</span><span class="chev">›</span></button>`;
+}
+function testsHtml(s){
+  if(!s.tests&&!s.imp)return"";
+  return `<div class="tests">`+(s.tests||[]).map(t=>`<div><b>${esc(t[0])} :</b> ${esc(t[1])}</div>`).join("")+(s.imp?`<div class="imp"><b>Impact narratif :</b> ${esc(s.imp)}</div>`:"")+`</div>`;
+}
+
+/* ---------- FEUILLES (fenêtres du bas) ---------- */
+function drawSheet(){
+  if(!sheet){$("sheet").innerHTML="";return}
+  let b="";
+  const s=sheet.id&&ME.role==="mj"&&sheet.t!=="req"?spot(sheet.id):null;
+  const who=(act)=>`<div class="who">${ROSTER.players.map(p=>`<button class="btn" data-act="${act}" data-v="${p.id}">${esc(p.tile)}</button>`).join("")}</div>`;
+  if(sheet.t==="obs")b=`<div class="eyebrow">Observation</div><h3>${esc(s.place)}</h3><p>${esc(s.d)}</p>${testsHtml(s)}<div class="btns"><button class="btn go" data-act="close">Fermer</button></div>`;
+  if(sheet.t==="obj")b=`<div class="eyebrow">Objet · ${esc(s.place)}</div><h3>${esc(s.name)}</h3><p>${esc(s.d)}</p>${testsHtml(s)}<div class="btns"><button class="btn no" data-act="ask" data-v="destroy">Détruire</button><button class="btn go" data-act="ask" data-v="pick">Ramasser</button></div><button class="btn ghost" data-act="close">Annuler</button>`;
+  if(sheet.t==="pick")b=`<div class="eyebrow">Qui ramasse ?</div><h3>${esc(s.name)}</h3>${who("who")}<button class="btn ghost" data-act="close">Annuler</button>`;
+  if(sheet.t==="destroy")b=`<div class="eyebrow">Confirmation</div><h3>Détruire « ${esc(s.name)} » ?</h3><p>L'objet disparaît de la partie.</p><div class="btns"><button class="btn ghost" data-act="close">Non</button><button class="btn no" data-act="confirm" data-v="destroy">Oui, détruire</button></div>`;
+  if(sheet.t==="done"){const st=ST.items[s.id];b=`<div class="eyebrow">Objet · ${esc(s.place)}</div><h3>${esc(s.name)}</h3><p><b>${st?.s==="taken"?"Ramassé par "+esc(pname(st.by))+".":"Détruit."}</b></p><p>${esc(s.d)}</p>${testsHtml(s)}<div class="btns"><button class="btn" data-act="restore">Remettre en place</button><button class="btn go" data-act="close">Fermer</button></div>`}
+  if(sheet.t==="inv"){const n=invOf(sheet.cid)[sheet.i];b=`<div class="eyebrow">Inventaire de ${esc(pname(sheet.cid))}</div><h3>${esc(n)}</h3><div class="btns"><button class="btn" data-act="askgive">Donner à…</button><button class="btn no" data-act="invdrop">Retirer</button></div><button class="btn ghost" data-act="close">Fermer</button>`}
+  if(sheet.t==="give"){const n=invOf(sheet.cid)[sheet.i];b=`<div class="eyebrow">Donner « ${esc(n)} » à</div>${who("giveto")}<button class="btn ghost" data-act="close">Annuler</button>`}
+  if(sheet.t==="reset")b=`<div class="eyebrow">Confirmation</div><h3>Tout remettre à zéro ?</h3><p>Objets, inventaires, usages de compétences et historique sont effacés pour tout le monde.</p><div class="btns"><button class="btn ghost" data-act="close">Non</button><button class="btn no" data-act="confirm" data-v="reset">Oui, tout effacer</button></div>`;
+  if(sheet.t==="req"){
+    const l=LOG.find(x=>x.id===sheet.id);
+    if(!l){sheet=null;return drawSheet()}
+    b=`<div class="eyebrow">${when(l)} · ${esc(STAT[l.status]||"")}</div><h3>${esc(pname(l.cid))}</h3><div class="req" style="border:0;padding:0;background:none"><div class="b">${reqLines(l)}</div></div>`+
+      (l.status==="pending"?`<div class="field"><label for="f-reply">Réponse au joueur (facultatif)</label><textarea id="f-reply" placeholder="Ex : OUI, une présence impie a touché cet objet."></textarea></div><div class="btns"><button class="btn no" data-act="refuse">Refuser</button><button class="btn go" data-act="accept">Traité</button></div><button class="btn ghost" data-act="close">Plus tard</button>`
+      :`${l.reply?`<p>Réponse : ${esc(l.reply)}</p>`:""}<div class="btns"><button class="btn go" data-act="close">Fermer</button></div>`);
+  }
+  if(sheet.t==="use"){
+    const sk=sheet.i>=0?ME.data.skills[sheet.i]:null;
+    const opts=ROSTER.players.filter(p=>p.id!==ME.cid).map(p=>`<option value="${p.id}">${esc(p.tile)}</option>`).join("");
+    const zs=ROSTER.zones.map(z=>`<option value="${z.id}">${esc(z.name)}</option>`).join("");
+    b=`<div class="eyebrow">${sk?"Compétence":"Demande"}</div><h3>${esc(sk?sk.n:"Autre demande au MJ")}</h3>${sk?`<p>${esc(sk.d)}</p>`:""}
+      <div class="field"><label for="f-target">Cible (joueur)</label><select id="f-target"><option value="">Aucune</option>${opts}</select></div>
+      <div class="field"><label for="f-place">Lieu</label><select id="f-place"><option value="">Aucun</option>${zs}</select></div>
+      <div class="field"><label for="f-note">Précisions</label><textarea id="f-note" placeholder="Ce que tu fais, ce que tu veux savoir…"></textarea></div>
+      ${sk&&sk.max?`<p style="font-size:14px;color:var(--muted)">Cet usage sera décompté tout de suite.</p>`:""}
+      <div class="btns"><button class="btn ghost" data-act="close">Annuler</button><button class="btn go" data-act="send">Envoyer au MJ</button></div>`;
+  }
+  $("sheet").innerHTML=`<div class="scrim" data-scrim><div class="sheet" role="dialog">${b}</div></div>`;
+}
+function openSheet(s){sheet=s;drawSheet()}
+function closeSheet(){sheet=null;drawSheet()}
+
+/* ---------- AFFICHAGE ---------- */
+function draw(){
+  if(!ME)return;
+  ME.role==="mj"?drawMJ():drawPlayer();
+}
+function drawLogin(msg){
+  const warn=CONFIGURED?"":`<div class="warn">La base de données n'est pas encore configurée (fichier config.js). Les codes fonctionnent, mais rien ne sera synchronisé.</div>`;
+  $("main").innerHTML=`<form class="login" id="login" autocomplete="off"><div><div class="eyebrow">Réveillon 2026</div><h1>Murder Party</h1></div><p>Entre ton code personnel pour ouvrir ta fiche.</p>${warn}
+    <input id="code" type="text" inputmode="text" autocapitalize="characters" autocorrect="off" spellcheck="false" placeholder="CODE" aria-label="Code personnel"><div class="err" id="err" role="alert">${esc(msg||"")}</div>
+    <button class="btn go" type="submit">Entrer</button></form>`;
+  $("login").addEventListener("submit",async e=>{
+    e.preventDefault();unlockAudio();
+    const btn=e.target.querySelector("button");btn.disabled=true;btn.textContent="Vérification…";
+    const r=await tryLogin($("code").value);
+    if(!r){drawLogin("Code inconnu. Vérifie-le et réessaie.");return}
+    start(r);
+  });
+}
+function start(r){
+  ME=r;try{localStorage.setItem("mp-code",r.code)}catch(e){}
+  view={s:"home"};
+  if(CONFIGURED){listen()}
+  draw();updateTitle();
+}
+function logout(){try{localStorage.removeItem("mp-code")}catch(e){}location.reload()}
+
+/* ---------- ACTIONS ---------- */
+document.addEventListener("click",e=>{
+  unlockAudio();
+  if(e.target.id==="toast"){$("toast").hidden=true;if(toastTarget&&ME?.role==="mj"){view={s:toastTarget};draw();closeSheet()}return}
+  const sc=e.target.closest("[data-scrim]"),bt=e.target.closest("button[data-act]");
+  if(!bt){if(sc&&e.target===sc)closeSheet();return}
+  const a=bt.dataset.act,v=bt.dataset.v,i=bt.dataset.i;
+  switch(a){
+    case "go":view={s:v};draw();window.scrollTo(0,0);break;
+    case "char":view={s:"char",id:v};draw();window.scrollTo(0,0);break;
+    case "zone":view={s:"zone",id:v};draw();window.scrollTo(0,0);break;
+    case "pip":{const k=+i,j=+bt.dataset.j,u=used(view.id,k);setUsed(view.id,k,j<u?j:j+1);break}
+    case "spot":{const s=spot(v);openSheet(s.k==="obs"?{t:"obs",id:s.id}:(ST.items[s.id]?{t:"done",id:s.id}:{t:"obj",id:s.id}));break}
+    case "ask":openSheet({t:v==="pick"?"pick":"destroy",id:sheet.id});break;
+    case "who":pickItem(sheet.id,v);closeSheet();break;
+    case "confirm":if(v==="destroy")destroyItem(sheet.id);else{resetAll();view={s:"home"};draw()}closeSheet();break;
+    case "restore":restoreItem(sheet.id);closeSheet();break;
+    case "inv":openSheet({t:"inv",cid:view.id,i:+i});break;
+    case "invdrop":dropInv(sheet.cid,sheet.i);closeSheet();break;
+    case "askgive":openSheet({t:"give",cid:sheet.cid,i:sheet.i});break;
+    case "giveto":if(v!==sheet.cid)giveInv(sheet.cid,sheet.i,v);closeSheet();break;
+    case "reset":openSheet({t:"reset"});break;
+    case "req":openSheet({t:"req",id:v});break;
+    case "accept":answerReq(sheet.id,"done",$("f-reply").value.trim());closeSheet();break;
+    case "refuse":answerReq(sheet.id,"refused",$("f-reply").value.trim());closeSheet();break;
+    case "use":openSheet({t:"use",i:+i});break;
+    case "send":{const f={si:sheet.i,target:$("f-target").value,place:$("f-place").value,note:$("f-note").value.trim()};
+      const sk=f.si>=0?ME.data.skills[f.si]:null;
+      if(sk&&sk.max&&used(ME.cid,f.si)>=sk.max){toast("Plus d'usage disponible.");closeSheet();break}
+      if(!CONFIGURED){toast("Base de données non configurée.");break}
+      sendRequest(f);closeSheet();toast("Demande envoyée au MJ");break}
+    case "logout":logout();break;
+    case "close":closeSheet();break;
+  }
+});
+
+/* ---------- DÉMARRAGE ---------- */
+(async()=>{
+  if(CONFIGURED){
+    const app=initializeApp(firebaseConfig);db=getFirestore(app);
+    stateRef=doc(db,"game","state");logCol=collection(db,"log");
+  }
+  try{ROSTER=await (await fetch("data/roster.json",{cache:"no-cache"})).json()}
+  catch(e){$("main").innerHTML=`<div class="warn">Impossible de charger les données du jeu.</div>`;return}
+  let saved=null;try{saved=localStorage.getItem("mp-code")}catch(e){}
+  if(saved){const r=await tryLogin(saved);if(r){start(r);return}}
+  drawLogin();
+})();
