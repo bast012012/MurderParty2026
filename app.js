@@ -4,7 +4,7 @@ import {getFirestore,doc,collection,onSnapshot,setDoc,addDoc,updateDoc,writeBatc
   from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 
 /* ---------- ÉTAT ---------- */
-const VERSION="v9";
+const VERSION="v10";
 const CONFIGURED=firebaseConfig.apiKey&&!String(firebaseConfig.apiKey).startsWith("COLLER");
 let db,stateRef,logCol;
 let ROSTER=null;            // { players:[{id,tile}], zones:[{id,name}] } (public)
@@ -157,7 +157,13 @@ function sendRequest(f){
 /* ---------- ÉCOUTE TEMPS RÉEL ---------- */
 function listen(){
   onSnapshot(stateRef,snap=>{
-    const d=snap.data()||{};ST={skills:d.skills||{},items:d.items||{},inv:d.inv||{},desc:d.desc||{}};draw();
+    const d=snap.data()||{};ST={skills:d.skills||{},items:d.items||{},inv:d.inv||{},desc:d.desc||{}};
+    if(ME.role==="mj"){   // complète les descriptions manquantes (objets pris avec une ancienne version)
+      const miss={};
+      Object.values(ST.inv).flat().forEach(n=>{if(ST.desc[n]===undefined){const sp=allSpots().find(x=>x.name===n);if(sp&&sp.pd)miss[n]=sp.pd}});
+      if(Object.keys(miss).length)setDoc(stateRef,{desc:miss},{merge:true}).catch(()=>{});
+    }
+    draw();
   },e=>{console.error(e);toast("Base de données inaccessible. Vérifie les règles Firestore.")});
   const q=ME.role==="mj"?query(logCol,orderBy("t","desc"),limit(400)):query(logCol,where("cid","==",ME.cid));
   const prev={};let first=true;
