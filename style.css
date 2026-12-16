@@ -131,3 +131,6 @@ button.req{min-height:56px}
 .login .btn{flex:none}
 .sheet>.btn{flex:none}
 .sheet p.hint{font-size:14px;color:var(--muted)}
+.alertbox{display:flex;flex-direction:column;gap:8px;background:#3a1f1c;border:1px solid var(--blood);border-radius:12px;padding:12px 14px}
+.alertbox .al{display:flex;gap:12px;align-items:center;justify-content:space-between;font-size:15px}
+.vu{flex:none;min-height:44px;padding:8px 16px;border-radius:10px;border:1px solid var(--blood);background:none}

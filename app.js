@@ -1,15 +1,16 @@
 import {firebaseConfig} from "./config.js";
 import {initializeApp} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
-import {getFirestore,doc,collection,onSnapshot,setDoc,addDoc,updateDoc,writeBatch,serverTimestamp,increment,deleteField,query,orderBy,limit,where,getDocs,runTransaction}
+import {getFirestore,doc,collection,onSnapshot,setDoc,addDoc,updateDoc,writeBatch,serverTimestamp,increment,deleteField,query,orderBy,limit,where,getDocs,runTransaction,deleteDoc}
   from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 
 /* ---------- ÉTAT ---------- */
-const VERSION="v12";
+const VERSION="v13";
 const CONFIGURED=firebaseConfig.apiKey&&!String(firebaseConfig.apiKey).startsWith("COLLER");
-let db,stateRef,logCol;
+let db,stateRef,logCol,noticeCol;
 let ROSTER=null;            // { players:[{id,tile}], zones:[{id,name}] } (public)
 let ME=null;                // { role:"mj"|"player", cid, data }
 let ST={skills:{},items:{},inv:{},desc:{}};   // état partagé de la partie
+let NOTICES=[];             // alertes personnelles du joueur (objet volé…)
 let LOG=[];                 // historique (MJ : tout, joueur : ses demandes)
 let view={s:"home"},sheet=null,toastTarget=null;
 const $=id=>document.getElementById(id);
@@ -113,7 +114,9 @@ async function resetAll(){
   try{
     const snap=await getDocs(logCol);
     for(let i=0;i<snap.docs.length;i+=400){const b=writeBatch(db);snap.docs.slice(i,i+400).forEach(d=>b.delete(d.ref));await b.commit()}
-    await setDoc(stateRef,{skills:{},items:{},inv:{}});
+    const ns=await getDocs(noticeCol);
+    for(let i=0;i<ns.docs.length;i+=400){const b=writeBatch(db);ns.docs.slice(i,i+400).forEach(d=>b.delete(d.ref));await b.commit()}
+    await setDoc(stateRef,{skills:{},items:{},inv:{},desc:{}});
     await addDoc(logCol,{t:serverTimestamp(),kind:"mj",text:"Partie remise à zéro"});
   }catch(e){fail(e)}
 }
@@ -128,6 +131,7 @@ async function swapItem(kind,target,name,si){
       if(i<0)throw new Error("gone");
       a.splice(i,1);
       tx.set(stateRef,{skills:{[k]:(skills[k]||0)+1},inv:{[from]:a,[to]:[...(inv[to]||[]),name]}},{merge:true});
+      if(kind==="steal")tx.set(doc(noticeCol),{t:serverTimestamp(),to:target,text:`Un objet a disparu de ton inventaire : « ${name} »`});
       tx.set(doc(logCol),{t:serverTimestamp(),kind:"alert",cid:ME.cid,text:`${pname(ME.cid)} (${sk.n}) ${kind==="steal"?"vole":"glisse"} « ${name} » ${kind==="steal"?"à":"dans les affaires de"} ${pname(target)}`});
     });
     toast(kind==="steal"?`Tu as subtilisé : ${name}`:`Objet glissé : ${name}`);
@@ -165,6 +169,14 @@ function listen(){
     }
     draw();
   },e=>{console.error(e);toast("Base de données inaccessible. Vérifie les règles Firestore.")});
+  if(ME.role==="player"){
+    let firstN=true;
+    onSnapshot(query(noticeCol,where("to","==",ME.cid)),snap=>{
+      snap.docChanges().forEach(ch=>{if(!firstN&&ch.type==="added"&&!ch.doc.metadata.hasPendingWrites)toast(ch.doc.data().text,null,true)});
+      firstN=false;
+      NOTICES=snap.docs.map(d=>({id:d.id,...d.data()})).sort((a,b)=>ms(b)-ms(a));draw();
+    },e=>console.error(e));
+  }
   const q=ME.role==="mj"?query(logCol,orderBy("t","desc"),limit(400)):query(logCol,where("cid","==",ME.cid));
   const prev={};let first=true;
   onSnapshot(q,snap=>{
@@ -216,11 +228,12 @@ function reqLines(l){
 const STAT={pending:"En attente",done:"Traité",refused:"Refusé"};
 
 /* ---------- VUE JOUEUR ---------- */
+const noticesHtml=()=>NOTICES.length?`<div class="alertbox">${NOTICES.map(n=>`<div class="al"><span>${esc(n.text)}</span><button class="vu" data-act="dismiss" data-v="${n.id}">Vu</button></div>`).join("")}</div>`:"";
 function drawPlayer(){
   const c=ME.data,mine=LOG.filter(l=>l.kind==="req");
   $("main").innerHTML=`<div class="top"><h2>${esc(c.name)}</h2></div>
   <div class="eyebrow">${esc(c.role)}${c.secret?` · <span class="secret">${esc(c.secret)}</span>`:""}</div>
-  ${invCard(c.id,false)}${skillCard(c,false)}
+  ${noticesHtml()}${invCard(c.id,false)}${skillCard(c,false)}
   <button class="big z" data-act="use" data-i="-1"><b>Autre demande au MJ</b><span>Une action qui n'est pas une compétence</span></button>
   <div class="sec">Mes demandes</div>
   <div class="list">${mine.length?mine.map(l=>`<div class="req ${l.status}"><time>${when(l)}</time><div class="b">${reqLines(l)}${l.reply?`<small class="rep">MJ : ${esc(l.reply)}</small>`:""}</div><span class="chip ${l.status}">${STAT[l.status]||""}</span></div>`).join(""):`<div class="empty">Aucune demande pour l'instant.</div>`}</div>
@@ -429,6 +442,7 @@ document.addEventListener("click",e=>{
       if(sk&&sk.max&&used(ME.cid,f.si)>=sk.max){toast("Plus d'usage disponible.");closeSheet();break}
       if(!CONFIGURED){toast("Base de données non configurée.");break}
       sendRequest(f);closeSheet();toast("Demande envoyée au MJ");break}
+    case "dismiss":deleteDoc(doc(db,"notices",v)).catch(fail);break;
     case "logout":logout();break;
     case "close":closeSheet();break;
   }
@@ -438,7 +452,7 @@ document.addEventListener("click",e=>{
 (async()=>{
   if(CONFIGURED){
     const app=initializeApp(firebaseConfig);db=getFirestore(app);
-    stateRef=doc(db,"game","state");logCol=collection(db,"log");
+    stateRef=doc(db,"game","state");logCol=collection(db,"log");noticeCol=collection(db,"notices");
   }
   try{ROSTER=await (await fetch("data/roster.json",{cache:"no-cache"})).json()}
   catch(e){$("main").innerHTML=`<div class="warn">Impossible de charger les données du jeu.</div>`;return}
