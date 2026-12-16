@@ -152,8 +152,13 @@ function skillCard(c,editable){
     const u=used(c.id,i),left=s.max-u;
     let ctl="";
     if(s.max&&editable)ctl=`<div class="pips">${Array.from({length:s.max},(_,j)=>`<button class="pip ${j<u?"used":""}" data-act="pip" data-i="${i}" data-j="${j}" aria-label="Usage ${j+1}">${j<u?"":"●"}</button>`).join("")}</div>`;
-    if(s.max&&!editable)ctl=`<div class="pips">${Array.from({length:s.max},(_,j)=>`<span class="pip ${j<u?"used":""}">${j<u?"":"●"}</span>`).join("")}<button class="use" data-act="use" data-i="${i}" ${left<=0?"disabled":""}>Utiliser</button></div>`;
-    if(!s.max&&!editable)ctl=`<div class="pips"><button class="use" data-act="use" data-i="${i}">Demander au MJ</button></div>`;
+    if(!editable&&s.mode!=="voice"){
+      const act=s.mode==="direct"?"usenow":"use";
+      ctl=s.max
+        ?`<div class="pips">${Array.from({length:s.max},(_,j)=>`<span class="pip ${j<u?"used":""}">${j<u?"":"●"}</span>`).join("")}<button class="use" data-act="${act}" data-i="${i}" ${left<=0?"disabled":""}>Utiliser</button></div>`
+        :`<div class="pips"><button class="use" data-act="${act}" data-i="${i}">Demander au MJ</button></div>`;
+    }
+    if(!editable&&s.mode==="voice"&&s.max)ctl=`<div class="pips">${Array.from({length:s.max},(_,j)=>`<span class="pip ${j<u?"used":""}">${j<u?"":"●"}</span>`).join("")}</div>`;
     return `<div class="skill"><div class="sk-head"><span class="sk-name">${esc(s.n)}</span><span class="count">${s.max?`${left}/${s.max}`:"Passif"}</span></div><div class="sk-desc">${esc(s.d)}</div>${ctl}</div>`}).join("")+`</div>`;
 }
 function infoCards(c){
@@ -340,6 +345,14 @@ document.addEventListener("click",e=>{
     case "accept":answerReq(sheet.id,"done",$("f-reply").value.trim());closeSheet();break;
     case "refuse":answerReq(sheet.id,"refused",$("f-reply").value.trim());closeSheet();break;
     case "use":openSheet({t:"use",i:+i});break;
+    case "usenow":{
+      const k=+i,sk=ME.data.skills[k];
+      if(!CONFIGURED){toast("Base de données non configurée.");break}
+      if(used(ME.cid,k)>=sk.max){toast("Plus d'usage disponible.");break}
+      const b=writeBatch(db);
+      b.set(stateRef,{skills:{[skey(ME.cid,k)]:increment(1)}},{merge:true});
+      b.set(doc(logCol),{t:serverTimestamp(),kind:"mj",cid:ME.cid,text:`${pname(ME.cid)} utilise ${sk.n} (annoncé à voix haute)`});
+      commit(b);toast(`${sk.n} utilisé`);break}
     case "send":{const f={si:sheet.i,target:$("f-target").value,place:$("f-place").value,note:$("f-note").value.trim()};
       const sk=f.si>=0?ME.data.skills[f.si]:null;
       if(sk&&sk.max&&used(ME.cid,f.si)>=sk.max){toast("Plus d'usage disponible.");closeSheet();break}
