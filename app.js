@@ -26,7 +26,8 @@ const spot=id=>allSpots().find(s=>s.id===id);
 const label=s=>s.k==="obj"?s.name:s.place;
 const when=l=>{const d=l.t?.toDate?l.t.toDate():new Date();return d.toLocaleTimeString("fr-FR",{hour:"2-digit",minute:"2-digit"})};
 const ms=l=>l.t?.toMillis?l.t.toMillis():Date.now();
-const pending=()=>LOG.filter(l=>l.kind==="req"&&l.status==="pending");
+const pending=()=>LOG.filter(l=>l.kind=="req"&&l.status==="pending");
+const SEEN=new Set();   // demandes déjà vues par le MJ (arrêtent le bip répété)
 
 /* ---------- CHIFFREMENT (AES-256-CBC, format openssl enc -pbkdf2) ---------- */
 async function decrypt(buf,pass){
@@ -187,7 +188,7 @@ function drawPlayer(){
 
 /* ---------- VUE MJ ---------- */
 function drawMJ(){
-  const SCN=SC(),n=pending().length;let h="";
+  const SCN=SC(),n=pending().length;let h="";if(view.s==="inbox")pending().forEach(l=>SEEN.add(l.id));
   if(view.s==="home"){
     h=`<div class="home"><div><div class="eyebrow">Réveillon · Carnet du MJ</div><h1>Murder Party 2026</h1><p>Toi seul vois cet écran.</p></div>
       <button class="big ${n?"alert":""}" data-act="go" data-v="inbox"><b>À traiter ${n?`<span class="cnt">${n}</span>`:""}</b><span>${n?`${n} demande${n>1?"s":""} de joueurs en attente`:"Aucune demande en attente"}</span></button>
@@ -290,9 +291,24 @@ function drawLogin(msg){
     start(r);
   });
 }
+/* MJ : écran maintenu allumé + bip répété tant qu'une demande n'a pas été ouverte */
+let WL=null;
+async function holdScreen(){
+  try{if("wakeLock" in navigator&&!WL&&document.visibilityState==="visible"){WL=await navigator.wakeLock.request("screen");WL.addEventListener("release",()=>{WL=null})}}catch(e){WL=null}
+}
+function mjKeepAlive(){
+  holdScreen();
+  document.addEventListener("visibilitychange",()=>{if(document.visibilityState==="visible")holdScreen()});
+  document.addEventListener("click",holdScreen);
+  setInterval(()=>{
+    const n=pending().filter(l=>!SEEN.has(l.id)).length;
+    if(n)toast(`À traiter : ${n} demande${n>1?"s":""} en attente`,"inbox",true);
+  },12000);
+}
 function start(r){
   ME=r;try{localStorage.setItem("mp-code",r.code)}catch(e){}
   view={s:"home"};
+  if(r.role==="mj")mjKeepAlive();
   if(CONFIGURED){listen()}
   draw();updateTitle();
 }
@@ -320,7 +336,7 @@ document.addEventListener("click",e=>{
     case "askgive":openSheet({t:"give",cid:sheet.cid,i:sheet.i});break;
     case "giveto":if(v!==sheet.cid)giveInv(sheet.cid,sheet.i,v);closeSheet();break;
     case "reset":openSheet({t:"reset"});break;
-    case "req":openSheet({t:"req",id:v});break;
+    case "req":SEEN.add(v);openSheet({t:"req",id:v});break;
     case "accept":answerReq(sheet.id,"done",$("f-reply").value.trim());closeSheet();break;
     case "refuse":answerReq(sheet.id,"refused",$("f-reply").value.trim());closeSheet();break;
     case "use":openSheet({t:"use",i:+i});break;
