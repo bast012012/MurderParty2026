@@ -153,9 +153,9 @@ function skillCard(c,editable){
     let ctl="";
     if(s.max&&editable)ctl=`<div class="pips">${Array.from({length:s.max},(_,j)=>`<button class="pip ${j<u?"used":""}" data-act="pip" data-i="${i}" data-j="${j}" aria-label="Usage ${j+1}">${j<u?"":"●"}</button>`).join("")}</div>`;
     if(!editable&&s.mode!=="voice"){
-      const act=s.mode==="direct"?"usenow":"use";
+      const act=s.mode==="direct"?"usenow":s.mode==="call"?"callnow":"use",lab=s.mode==="call"?"Appeler le MJ":"Utiliser";
       ctl=s.max
-        ?`<div class="pips">${Array.from({length:s.max},(_,j)=>`<span class="pip ${j<u?"used":""}">${j<u?"":"●"}</span>`).join("")}<button class="use" data-act="${act}" data-i="${i}" ${left<=0?"disabled":""}>Utiliser</button></div>`
+        ?`<div class="pips">${Array.from({length:s.max},(_,j)=>`<span class="pip ${j<u?"used":""}">${j<u?"":"●"}</span>`).join("")}<button class="use" data-act="${act}" data-i="${i}" ${left<=0?"disabled":""}>${lab}</button></div>`
         :`<div class="pips"><button class="use" data-act="${act}" data-i="${i}">Demander au MJ</button></div>`;
     }
     if(!editable&&s.mode==="voice"&&s.max)ctl=`<div class="pips">${Array.from({length:s.max},(_,j)=>`<span class="pip ${j<u?"used":""}">${j<u?"":"●"}</span>`).join("")}</div>`;
@@ -353,6 +353,12 @@ document.addEventListener("click",e=>{
       b.set(stateRef,{skills:{[skey(ME.cid,k)]:increment(1)}},{merge:true});
       b.set(doc(logCol),{t:serverTimestamp(),kind:"mj",cid:ME.cid,text:`${pname(ME.cid)} utilise ${sk.n} (annoncé à voix haute)`});
       commit(b);toast(`${sk.n} utilisé`);break}
+    case "callnow":{
+      const k=+i,sk=ME.data.skills[k];
+      if(!CONFIGURED){toast("Base de données non configurée.");break}
+      if(used(ME.cid,k)>=sk.max){toast("Plus d'usage disponible.");break}
+      sendRequest({si:k,target:"",place:"",note:"Veut te voir en privé pour utiliser cette compétence : viens l'assister."});
+      toast("Le MJ est prévenu, il vient te voir");break}
     case "send":{const f={si:sheet.i,target:$("f-target").value,place:$("f-place").value,note:$("f-note").value.trim()};
       const sk=f.si>=0?ME.data.skills[f.si]:null;
       if(sk&&sk.max&&used(ME.cid,f.si)>=sk.max){toast("Plus d'usage disponible.");closeSheet();break}
