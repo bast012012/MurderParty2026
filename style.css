@@ -130,3 +130,4 @@ button.req{min-height:56px}
 @media (prefers-reduced-motion:no-preference){.sheet{animation:up .18s ease-out}@keyframes up{from{transform:translateY(24px);opacity:.4}}}
 .login .btn{flex:none}
 .sheet>.btn{flex:none}
+.sheet p.hint{font-size:14px;color:var(--muted)}

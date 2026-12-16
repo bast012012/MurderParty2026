@@ -1,6 +1,6 @@
 import {firebaseConfig} from "./config.js";
 import {initializeApp} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
-import {getFirestore,doc,collection,onSnapshot,setDoc,addDoc,updateDoc,writeBatch,serverTimestamp,increment,deleteField,query,orderBy,limit,where,getDocs}
+import {getFirestore,doc,collection,onSnapshot,setDoc,addDoc,updateDoc,writeBatch,serverTimestamp,increment,deleteField,query,orderBy,limit,where,getDocs,runTransaction}
   from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 
 /* ---------- ÉTAT ---------- */
@@ -116,6 +116,35 @@ async function resetAll(){
     await addDoc(logCol,{t:serverTimestamp(),kind:"mj",text:"Partie remise à zéro"});
   }catch(e){fail(e)}
 }
+async function swapItem(kind,target,name,si){
+  const sk=ME.data.skills[si],k=skey(ME.cid,si);
+  try{
+    await runTransaction(db,async tx=>{
+      const s=await tx.get(stateRef),d=s.data()||{},inv=d.inv||{},skills=d.skills||{};
+      if((skills[k]||0)>=sk.max)throw new Error("used");
+      const from=kind==="steal"?target:ME.cid,to=kind==="steal"?ME.cid:target;
+      const a=[...(inv[from]||[])],i=a.indexOf(name);
+      if(i<0)throw new Error("gone");
+      a.splice(i,1);
+      tx.set(stateRef,{skills:{[k]:(skills[k]||0)+1},inv:{[from]:a,[to]:[...(inv[to]||[]),name]}},{merge:true});
+      tx.set(doc(logCol),{t:serverTimestamp(),kind:"alert",cid:ME.cid,text:`${pname(ME.cid)} (${sk.n}) ${kind==="steal"?"vole":"glisse"} « ${name} » ${kind==="steal"?"à":"dans les affaires de"} ${pname(target)}`});
+    });
+    toast(kind==="steal"?`Tu as subtilisé : ${name}`:`Objet glissé : ${name}`);
+  }catch(e){
+    toast(e.message==="gone"?"Cet objet n'est plus là.":e.message==="used"?"Plus d'usage disponible.":"Envoi impossible : vérifie la connexion.");
+  }
+}
+function refreshItems(){
+  const box=$("f-items");if(!box)return;
+  const kind=$("f-kind").value,t=$("f-target").value,steal=kind==="steal";
+  const names=steal?(t?invOf(t):[]):invOf(ME.cid);
+  sheet.names=[...names];
+  let h;
+  if(steal&&!t)h=`<p class="hint">Choisis d'abord un joueur.</p>`;
+  else if(!names.length)h=`<p class="hint">${steal?"Ce joueur n'a aucun objet suivi dans l'appli. Pour un papier ou autre chose, décris-le ci-dessous : le MJ sera prévenu.":"Tu n'as aucun objet à glisser. Décris ce que tu fais ci-dessous : le MJ sera prévenu."}</p>`;
+  else h=`<div class="field"><label for="f-item">${steal?"Objet à subtiliser":"Objet à glisser"}</label><select id="f-item"><option value="">Choisis…</option>${names.map((n,i)=>`<option value="${i}">${steal?"Objet "+(i+1):esc(n)}</option>`).join("")}</select></div>`;
+  box.innerHTML=h;
+}
 function sendRequest(f){
   const cid=ME.cid,sk=f.si>=0?ME.data.skills[f.si]:null,b=writeBatch(db);
   const counted=!!(sk&&sk.max>0);
@@ -135,6 +164,7 @@ function listen(){
     snap.docChanges().forEach(ch=>{
       const l={id:ch.doc.id,...ch.doc.data()};
       if(first||ch.doc.metadata.hasPendingWrites){prev[l.id]=l.status;return}
+      if(ME.role==="mj"&&ch.type==="added"&&l.kind==="alert")toast(l.text,"history",true);
       if(ME.role==="mj"&&ch.type==="added"&&l.kind==="req")toast(`À traiter : ${pname(l.cid)} · ${l.skill||"demande"}`,"inbox",true);
       if(ME.role==="player"&&ch.type==="modified"&&prev[l.id]==="pending"&&l.status!=="pending")toast("Réponse du MJ à ta demande",null,true);
       prev[l.id]=l.status;
@@ -267,7 +297,12 @@ function drawSheet(){
     const opts=ROSTER.players.filter(p=>p.id!==ME.cid).map(p=>`<option value="${p.id}">${esc(p.tile)}</option>`).join("");
     const zs=ROSTER.zones.map(z=>`<option value="${z.id}">${esc(z.name)}</option>`).join("");
     const F=sk?.fields||["target","place","note"],R=new Set(sk?.required||[]),none=k=>R.has(k)?"Choisis…":"Aucun";
-    const fields=
+    const stealForm=sk?.mode==="steal"
+      ?`<div class="field"><label for="f-target">Joueur visé</label><select id="f-target"><option value="">Choisis…</option>${opts}</select></div>
+      <div class="field"><label for="f-kind">Action</label><select id="f-kind"><option value="steal">Lui subtiliser un objet</option><option value="plant">Lui glisser un objet à moi</option></select></div>
+      <div id="f-items"></div>
+      <div class="field"><label for="f-note">Précisions (facultatif)</label><textarea id="f-note" placeholder="Pour un papier ou autre chose, décris-le ici : le MJ sera prévenu."></textarea></div>`:"";
+    const fields=stealForm||
       (F.includes("target")?`<div class="field"><label for="f-target">${esc(sk?.targetLabel||"Cible (joueur)")}</label><select id="f-target"><option value="">${none("target")}</option>${opts}</select></div>`:"")+
       (F.includes("place")?`<div class="field"><label for="f-place">${esc(sk?.placeLabel||"Lieu")}</label><select id="f-place"><option value="">${none("place")}</option>${zs}</select></div>`:"")+
       (F.includes("note")?`<div class="field"><label for="f-note">${esc(sk?.noteLabel||"Précisions")}</label><textarea id="f-note" placeholder="${esc(sk?.notePlaceholder||"Ce que tu fais, ce que tu veux savoir…")}"></textarea></div>`:"");
@@ -277,6 +312,7 @@ function drawSheet(){
       <div class="btns"><button class="btn ghost" data-act="close">Annuler</button><button class="btn go" data-act="send">Envoyer au MJ</button></div>`;
   }
   $("sheet").innerHTML=`<div class="scrim" data-scrim><div class="sheet" role="dialog">${b}</div></div>`;
+  if(sheet.t==="use"&&sheet.i>=0&&ME.data.skills[sheet.i].mode==="steal")refreshItems();
 }
 function openSheet(s){sheet=s;drawSheet()}
 function closeSheet(){sheet=null;drawSheet()}
@@ -323,6 +359,9 @@ function start(r){
 function logout(){try{localStorage.removeItem("mp-code")}catch(e){}location.reload()}
 
 /* ---------- ACTIONS ---------- */
+document.addEventListener("change",e=>{
+  if((e.target.id==="f-kind"||e.target.id==="f-target")&&sheet?.t==="use")refreshItems();
+});
 document.addEventListener("click",e=>{
   unlockAudio();
   if(e.target.id==="toast"){$("toast").hidden=true;if(toastTarget&&ME?.role==="mj"){view={s:toastTarget};draw();closeSheet()}return}
@@ -366,6 +405,18 @@ document.addEventListener("click",e=>{
       const sk=f.si>=0?ME.data.skills[f.si]:null;
       const miss=(sk?.required||[]).find(k=>!f[k]);
       if(miss){toast({target:"Choisis un joueur.",place:"Choisis une salle.",note:"Écris ta précision."}[miss]);break}
+      if(sk?.mode==="steal"){
+        if(!CONFIGURED){toast("Base de données non configurée.");break}
+        if(used(ME.cid,f.si)>=sk.max){toast("Plus d'usage disponible.");closeSheet();break}
+        const kind=$("f-kind").value;
+        if($("f-item")){
+          const idx=$("f-item").value;
+          if(idx===""){toast("Choisis un objet.");break}
+          swapItem(kind,f.target,sheet.names[+idx],f.si);closeSheet();break;
+        }
+        if(!f.note){toast("Décris ce que tu fais.");break}
+        f.note=(kind==="steal"?"Veut subtiliser : ":"Veut glisser : ")+f.note;
+      }
       if(sk&&sk.max&&used(ME.cid,f.si)>=sk.max){toast("Plus d'usage disponible.");closeSheet();break}
       if(!CONFIGURED){toast("Base de données non configurée.");break}
       sendRequest(f);closeSheet();toast("Demande envoyée au MJ");break}
