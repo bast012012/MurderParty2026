@@ -4,7 +4,7 @@ import {getFirestore,doc,collection,onSnapshot,setDoc,addDoc,updateDoc,writeBatc
   from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 
 /* ---------- ÉTAT ---------- */
-const VERSION="v22";
+const VERSION="v23";
 const CONFIGURED=firebaseConfig.apiKey&&!String(firebaseConfig.apiKey).startsWith("COLLER");
 let db,stateRef,logCol,noticeCol;
 let ROSTER=null;            // { players:[{id,tile}], zones:[{id,name}] } (public)
@@ -90,16 +90,17 @@ function restoreItem(sid){
   if(st?.s==="taken"){const a=[...invOf(st.by)],i=a.indexOf(s.name);if(i>-1)a.splice(i,1);patch.inv={[st.by]:a}}
   b.set(stateRef,patch,{merge:true});logEntry(b,`« ${s.name} » est remis en place (${zname(s.zid)})`);commit(b);
 }
+const lostNotice=(b,cid,n)=>b.set(doc(noticeCol),{t:serverTimestamp(),to:cid,text:`Un objet a disparu de ton inventaire : « ${n} »`});
 function dropInv(cid,i){
   const a=[...invOf(cid)],n=a.splice(i,1)[0],b=writeBatch(db);
   const patch={inv:{[cid]:a}},sp=allSpots().find(s=>s.name===n&&ST.items[s.id]?.s==="taken");
   if(sp)patch.items={[sp.id]:{s:"destroyed"}};   // la salle affiche aussi l'objet comme détruit
-  b.set(stateRef,patch,{merge:true});logEntry(b,`« ${n} » de ${pname(cid)} est détruit`);commit(b);
+  b.set(stateRef,patch,{merge:true});logEntry(b,`« ${n} » de ${pname(cid)} est détruit`);lostNotice(b,cid,n);commit(b);
 }
 function giveInv(cid,i,to){
   const a=[...invOf(cid)],n=a.splice(i,1)[0],b=writeBatch(db);
   b.set(stateRef,{inv:{[cid]:a,[to]:[...invOf(to),n]}},{merge:true});
-  logEntry(b,`« ${n} » passe de ${pname(cid)} à ${pname(to)}`);commit(b);
+  logEntry(b,`« ${n} » passe de ${pname(cid)} à ${pname(to)}`);lostNotice(b,cid,n);commit(b);
 }
 function setUsed(cid,i,val){
   const sk=char(cid).skills[i],b=writeBatch(db);
