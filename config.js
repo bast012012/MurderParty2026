@@ -1,10 +1,9 @@
-// Colle ici la configuration de ton projet Firebase (Paramètres du projet > Vos applications > Configuration SDK).
-// Ces valeurs ne sont pas secrètes : elles identifient seulement ton projet.
+// Configuration du projet Firebase (valeurs publiques : elles identifient seulement le projet).
 export const firebaseConfig = {
-  apiKey: "COLLER_ICI",
-  authDomain: "COLLER_ICI",
-  projectId: "COLLER_ICI",
-  storageBucket: "COLLER_ICI",
-  messagingSenderId: "COLLER_ICI",
-  appId: "COLLER_ICI"
+  apiKey: "AIzaSyB6fGyp1BUZlyAG4APBgMg05m-CwZrDg0s",
+  authDomain: "murderparty2026-aa3a0.firebaseapp.com",
+  projectId: "murderparty2026-aa3a0",
+  storageBucket: "murderparty2026-aa3a0.firebasestorage.app",
+  messagingSenderId: "193954578826",
+  appId: "1:193954578826:web:758d61a9202f9187c48873"
 };
