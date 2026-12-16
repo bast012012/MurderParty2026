@@ -4,7 +4,7 @@ import {getFirestore,doc,collection,onSnapshot,setDoc,addDoc,updateDoc,writeBatc
   from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 
 /* ---------- ÉTAT ---------- */
-const VERSION="v21";
+const VERSION="v22";
 const CONFIGURED=firebaseConfig.apiKey&&!String(firebaseConfig.apiKey).startsWith("COLLER");
 let db,stateRef,logCol,noticeCol;
 let ROSTER=null;            // { players:[{id,tile}], zones:[{id,name}] } (public)
@@ -92,7 +92,9 @@ function restoreItem(sid){
 }
 function dropInv(cid,i){
   const a=[...invOf(cid)],n=a.splice(i,1)[0],b=writeBatch(db);
-  b.set(stateRef,{inv:{[cid]:a}},{merge:true});logEntry(b,`${pname(cid)} perd « ${n} »`);commit(b);
+  const patch={inv:{[cid]:a}},sp=allSpots().find(s=>s.name===n&&ST.items[s.id]?.s==="taken");
+  if(sp)patch.items={[sp.id]:{s:"destroyed"}};   // la salle affiche aussi l'objet comme détruit
+  b.set(stateRef,patch,{merge:true});logEntry(b,`« ${n} » de ${pname(cid)} est détruit`);commit(b);
 }
 function giveInv(cid,i,to){
   const a=[...invOf(cid)],n=a.splice(i,1)[0],b=writeBatch(db);
@@ -303,7 +305,7 @@ function drawSheet(){
   if(sheet.t==="destroy")b=`<div class="eyebrow">Confirmation</div><h3>Détruire « ${esc(s.name)} » ?</h3><p>L'objet disparaît de la partie.</p><div class="btns"><button class="btn ghost" data-act="close">Non</button><button class="btn no" data-act="confirm" data-v="destroy">Oui, détruire</button></div>`;
   if(sheet.t==="done"){const st=ST.items[s.id];b=`<div class="eyebrow">Objet · ${esc(s.place)}</div><h3>${esc(s.name)}</h3><p><b>${st?.s==="taken"?"Ramassé par "+esc(pname(st.by))+".":"Détruit."}</b></p><p>${esc(s.d)}</p>${testsHtml(s)}<div class="btns"><button class="btn" data-act="restore">Remettre en place</button><button class="btn go" data-act="close">Fermer</button></div>`}
   if(sheet.t==="iteminfo"){const n=invOf(sheet.cid)[sheet.i];b=`<div class="eyebrow">Objet</div><h3>${esc(n)}</h3><p>${esc(ST.desc[n]||"Pas de description.")}</p><div class="btns"><button class="btn go" data-act="close">Fermer</button></div>`}
-  if(sheet.t==="inv"){const n=invOf(sheet.cid)[sheet.i],sp=allSpots().find(x=>x.name===n);b=`<div class="eyebrow">Inventaire de ${esc(pname(sheet.cid))}</div><h3>${esc(n)}</h3>${sp?`<p>${esc(sp.d)}</p>`:""}<div class="btns"><button class="btn" data-act="askgive">Donner à…</button><button class="btn no" data-act="invdrop">Retirer</button></div><button class="btn ghost" data-act="close">Fermer</button>`}
+  if(sheet.t==="inv"){const n=invOf(sheet.cid)[sheet.i],sp=allSpots().find(x=>x.name===n);b=`<div class="eyebrow">Inventaire de ${esc(pname(sheet.cid))}</div><h3>${esc(n)}</h3>${sp?`<p>${esc(sp.d)}</p>`:""}<div class="btns"><button class="btn" data-act="askgive">Donner à…</button><button class="btn no" data-act="invdrop">Détruire</button></div><button class="btn ghost" data-act="close">Fermer</button>`}
   if(sheet.t==="give"){const n=invOf(sheet.cid)[sheet.i];b=`<div class="eyebrow">Donner « ${esc(n)} » à</div>${who("giveto")}<button class="btn ghost" data-act="close">Annuler</button>`}
   if(sheet.t==="reset")b=`<div class="eyebrow">Confirmation</div><h3>Tout remettre à zéro ?</h3><p>Objets, inventaires, usages de compétences et historique sont effacés pour tout le monde.</p><div class="btns"><button class="btn ghost" data-act="close">Non</button><button class="btn no" data-act="confirm" data-v="reset">Oui, tout effacer</button></div>`;
   if(sheet.t==="req"){
