@@ -4,6 +4,7 @@ import {getFirestore,doc,collection,onSnapshot,setDoc,addDoc,updateDoc,writeBatc
   from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 
 /* ---------- ÉTAT ---------- */
+const VERSION="v8";
 const CONFIGURED=firebaseConfig.apiKey&&!String(firebaseConfig.apiKey).startsWith("COLLER");
 let db,stateRef,logCol;
 let ROSTER=null;            // { players:[{id,tile}], zones:[{id,name}] } (public)
@@ -218,7 +219,7 @@ function drawPlayer(){
   <div class="sec">Mes demandes</div>
   <div class="list">${mine.length?mine.map(l=>`<div class="req ${l.status}"><time>${when(l)}</time><div class="b">${reqLines(l)}${l.reply?`<small class="rep">MJ : ${esc(l.reply)}</small>`:""}</div><span class="chip ${l.status}">${STAT[l.status]||""}</span></div>`).join(""):`<div class="empty">Aucune demande pour l'instant.</div>`}</div>
   ${infoCards(c)}
-  <button class="small" data-act="logout">Changer de code</button>`;
+  <button class="small" data-act="logout">Changer de code · ${VERSION}</button>`;
 }
 
 /* ---------- VUE MJ ---------- */
@@ -230,7 +231,7 @@ function drawMJ(){
       <button class="big" data-act="go" data-v="chars"><b>Personnages</b><span>${SCN.CHARACTERS.length} fiches · inventaire et compétences</span></button>
       <button class="big z" data-act="go" data-v="zones"><b>Zones</b><span>${SCN.ZONES.length} salles · objets et points d'observation</span></button>
       <div class="pair"><button class="big z" data-act="go" data-v="history"><b>Historique</b><span>${LOG.length} événements</span></button><button class="big z" data-act="go" data-v="memo"><b>Mémo</b><span>Visites, indices, verres</span></button></div>
-      <button class="small" data-act="reset">Remettre la partie à zéro</button><button class="small" data-act="logout">Changer de code</button></div>`;
+      <button class="small" data-act="reset">Remettre la partie à zéro</button><button class="small" data-act="logout">Changer de code · ${VERSION}</button></div>`;
   }else if(view.s==="memo"){
     h=topbar("Mémo MJ","home")+`<div class="memo"><p>${esc(SCN.MEMO.intro)}</p>`+SCN.MEMO.blocks.map(b=>`<h3>${esc(b[0])}</h3><p>${esc(b[1])}</p>`).join("")+`</div>`;
   }else if(view.s==="inbox"){
