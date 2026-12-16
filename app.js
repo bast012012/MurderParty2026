@@ -4,12 +4,12 @@ import {getFirestore,doc,collection,onSnapshot,setDoc,addDoc,updateDoc,writeBatc
   from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 
 /* ---------- ÉTAT ---------- */
-const VERSION="v8";
+const VERSION="v9";
 const CONFIGURED=firebaseConfig.apiKey&&!String(firebaseConfig.apiKey).startsWith("COLLER");
 let db,stateRef,logCol;
 let ROSTER=null;            // { players:[{id,tile}], zones:[{id,name}] } (public)
 let ME=null;                // { role:"mj"|"player", cid, data }
-let ST={skills:{},items:{},inv:{}};   // état partagé de la partie
+let ST={skills:{},items:{},inv:{},desc:{}};   // état partagé de la partie
 let LOG=[];                 // historique (MJ : tout, joueur : ses demandes)
 let view={s:"home"},sheet=null,toastTarget=null;
 const $=id=>document.getElementById(id);
@@ -76,7 +76,7 @@ function logEntry(b,text){b.set(doc(logCol),{t:serverTimestamp(),kind:"mj",text}
 function commit(b){b.commit().catch(fail)}
 function pickItem(sid,cid){
   const s=spot(sid),b=writeBatch(db);
-  b.set(stateRef,{items:{[sid]:{s:"taken",by:cid}},inv:{[cid]:[...invOf(cid),s.name]}},{merge:true});
+  b.set(stateRef,{items:{[sid]:{s:"taken",by:cid}},inv:{[cid]:[...invOf(cid),s.name]},desc:{[s.name]:s.pd||""}},{merge:true});
   logEntry(b,`${pname(cid)} récupère « ${s.name} » (${zname(s.zid)})`);commit(b);
 }
 function destroyItem(sid){
@@ -157,7 +157,7 @@ function sendRequest(f){
 /* ---------- ÉCOUTE TEMPS RÉEL ---------- */
 function listen(){
   onSnapshot(stateRef,snap=>{
-    const d=snap.data()||{};ST={skills:d.skills||{},items:d.items||{},inv:d.inv||{}};draw();
+    const d=snap.data()||{};ST={skills:d.skills||{},items:d.items||{},inv:d.inv||{},desc:d.desc||{}};draw();
   },e=>{console.error(e);toast("Base de données inaccessible. Vérifie les règles Firestore.")});
   const q=ME.role==="mj"?query(logCol,orderBy("t","desc"),limit(400)):query(logCol,where("cid","==",ME.cid));
   const prev={};let first=true;
@@ -199,7 +199,7 @@ function infoCards(c){
 }
 function invCard(cid,editable){
   const inv=invOf(cid);
-  return `<div class="card"><h3>Inventaire</h3><div class="inv">${inv.length?inv.map((n,i)=>editable?`<button data-act="inv" data-i="${i}">– ${esc(n)}</button>`:`<div>– ${esc(n)}</div>`).join(""):`<div class="none">-</div>`}</div></div>`;
+  return `<div class="card"><h3>Inventaire</h3><div class="inv">${inv.length?inv.map((n,i)=>editable?`<button data-act="inv" data-i="${i}">– ${esc(n)}</button>`:`<button data-act="iteminfo" data-i="${i}">– ${esc(n)}</button>`).join(""):`<div class="none">-</div>`}</div></div>`;
 }
 function reqLines(l){
   const bits=[];
@@ -283,7 +283,8 @@ function drawSheet(){
   if(sheet.t==="pick")b=`<div class="eyebrow">Qui ramasse ?</div><h3>${esc(s.name)}</h3>${who("who")}<button class="btn ghost" data-act="close">Annuler</button>`;
   if(sheet.t==="destroy")b=`<div class="eyebrow">Confirmation</div><h3>Détruire « ${esc(s.name)} » ?</h3><p>L'objet disparaît de la partie.</p><div class="btns"><button class="btn ghost" data-act="close">Non</button><button class="btn no" data-act="confirm" data-v="destroy">Oui, détruire</button></div>`;
   if(sheet.t==="done"){const st=ST.items[s.id];b=`<div class="eyebrow">Objet · ${esc(s.place)}</div><h3>${esc(s.name)}</h3><p><b>${st?.s==="taken"?"Ramassé par "+esc(pname(st.by))+".":"Détruit."}</b></p><p>${esc(s.d)}</p>${testsHtml(s)}<div class="btns"><button class="btn" data-act="restore">Remettre en place</button><button class="btn go" data-act="close">Fermer</button></div>`}
-  if(sheet.t==="inv"){const n=invOf(sheet.cid)[sheet.i];b=`<div class="eyebrow">Inventaire de ${esc(pname(sheet.cid))}</div><h3>${esc(n)}</h3><div class="btns"><button class="btn" data-act="askgive">Donner à…</button><button class="btn no" data-act="invdrop">Retirer</button></div><button class="btn ghost" data-act="close">Fermer</button>`}
+  if(sheet.t==="iteminfo"){const n=invOf(sheet.cid)[sheet.i];b=`<div class="eyebrow">Objet</div><h3>${esc(n)}</h3><p>${esc(ST.desc[n]||"Pas de description.")}</p><div class="btns"><button class="btn go" data-act="close">Fermer</button></div>`}
+  if(sheet.t==="inv"){const n=invOf(sheet.cid)[sheet.i],sp=allSpots().find(x=>x.name===n);b=`<div class="eyebrow">Inventaire de ${esc(pname(sheet.cid))}</div><h3>${esc(n)}</h3>${sp?`<p>${esc(sp.d)}</p>`:""}<div class="btns"><button class="btn" data-act="askgive">Donner à…</button><button class="btn no" data-act="invdrop">Retirer</button></div><button class="btn ghost" data-act="close">Fermer</button>`}
   if(sheet.t==="give"){const n=invOf(sheet.cid)[sheet.i];b=`<div class="eyebrow">Donner « ${esc(n)} » à</div>${who("giveto")}<button class="btn ghost" data-act="close">Annuler</button>`}
   if(sheet.t==="reset")b=`<div class="eyebrow">Confirmation</div><h3>Tout remettre à zéro ?</h3><p>Objets, inventaires, usages de compétences et historique sont effacés pour tout le monde.</p><div class="btns"><button class="btn ghost" data-act="close">Non</button><button class="btn no" data-act="confirm" data-v="reset">Oui, tout effacer</button></div>`;
   if(sheet.t==="req"){
@@ -380,6 +381,7 @@ document.addEventListener("click",e=>{
     case "confirm":if(v==="destroy")destroyItem(sheet.id);else{resetAll();view={s:"home"};draw()}closeSheet();break;
     case "restore":restoreItem(sheet.id);closeSheet();break;
     case "inv":openSheet({t:"inv",cid:view.id,i:+i});break;
+    case "iteminfo":openSheet({t:"iteminfo",cid:ME.cid,i:+i});break;
     case "invdrop":dropInv(sheet.cid,sheet.i);closeSheet();break;
     case "askgive":openSheet({t:"give",cid:sheet.cid,i:sheet.i});break;
     case "giveto":if(v!==sheet.cid)giveInv(sheet.cid,sheet.i,v);closeSheet();break;
