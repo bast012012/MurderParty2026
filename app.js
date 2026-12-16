@@ -4,7 +4,7 @@ import {getFirestore,doc,collection,onSnapshot,setDoc,addDoc,updateDoc,writeBatc
   from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 
 /* ---------- ÉTAT ---------- */
-const VERSION="v17";
+const VERSION="v18";
 const CONFIGURED=firebaseConfig.apiKey&&!String(firebaseConfig.apiKey).startsWith("COLLER");
 let db,stateRef,logCol,noticeCol;
 let ROSTER=null;            // { players:[{id,tile}], zones:[{id,name}] } (public)
@@ -316,8 +316,8 @@ function drawSheet(){
   if(sheet.t==="use"){
     const sk=sheet.i>=0?ME.data.skills[sheet.i]:null;
     const opts=ROSTER.players.filter(p=>p.id!==ME.cid).map(p=>`<option value="${p.id}">${esc(p.tile)}</option>`).join("");
-    const zs=ROSTER.zones.map(z=>`<option value="${z.id}">${esc(z.name)}</option>`).join("");
-    const F=sk?.fields||["target","place","note"],R=new Set(sk?.required||[]),none=k=>R.has(k)?"Choisis…":"Aucun";
+    const zs=ROSTER.zones.filter(z=>z.id!=="z1").map(z=>`<option value="${z.id}">${esc(z.name)}</option>`).join("");
+    const F=sk?.fields||["target","place","note"],R=new Set(sk?.required||[]),none=k=>R.has(k)?"Choisis…":(k==="place"?"Grande salle (par défaut)":"Aucun");
     const stealForm=sk?.mode==="steal"
       ?`<div class="field"><label for="f-target">Joueur visé</label><select id="f-target"><option value="">Choisis…</option>${opts}</select></div>
       <div class="field"><label for="f-kind">Action</label><select id="f-kind"><option value="steal">Lui subtiliser un objet</option><option value="plant">Lui glisser un objet à moi</option></select></div>
@@ -325,7 +325,7 @@ function drawSheet(){
       <div class="field"><label for="f-note">Précisions (facultatif)</label><textarea id="f-note" placeholder="Pour un papier ou autre chose, décris-le ici : le MJ sera prévenu."></textarea></div>`:"";
     const fields=stealForm||
       (F.includes("target")?`<div class="field"><label for="f-target">${esc(sk?.targetLabel||"Cible (joueur)")}</label><select id="f-target"><option value="">${none("target")}</option>${opts}</select></div>`:"")+
-      (F.includes("place")?`<div class="field"><label for="f-place">${esc(sk?.placeLabel||"Lieu")}</label><select id="f-place"><option value="">${none("place")}</option>${zs}</select></div>`:"")+
+      (F.includes("place")?`<div class="field"><label for="f-place">${esc(sk?.placeLabel||"Salle annexe")}</label><select id="f-place"><option value="">${none("place")}</option>${zs}</select></div>`:"")+
       (F.includes("note")?`<div class="field"><label for="f-note">${esc(sk?.noteLabel||"Précisions")}</label><textarea id="f-note" placeholder="${esc(sk?.notePlaceholder||"Ce que tu fais, ce que tu veux savoir…")}"></textarea></div>`:"");
     b=`<div class="eyebrow">${sk?"Compétence":"Demande"}</div><h3>${esc(sk?sk.n:"Autre demande au MJ")}</h3>${sk?`<p>${esc(sk.d)}</p>`:""}
       ${fields}
