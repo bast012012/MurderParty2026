@@ -266,10 +266,13 @@ function drawSheet(){
     const sk=sheet.i>=0?ME.data.skills[sheet.i]:null;
     const opts=ROSTER.players.filter(p=>p.id!==ME.cid).map(p=>`<option value="${p.id}">${esc(p.tile)}</option>`).join("");
     const zs=ROSTER.zones.map(z=>`<option value="${z.id}">${esc(z.name)}</option>`).join("");
+    const F=sk?.fields||["target","place","note"],R=new Set(sk?.required||[]),none=k=>R.has(k)?"Choisis…":"Aucun";
+    const fields=
+      (F.includes("target")?`<div class="field"><label for="f-target">${esc(sk?.targetLabel||"Cible (joueur)")}</label><select id="f-target"><option value="">${none("target")}</option>${opts}</select></div>`:"")+
+      (F.includes("place")?`<div class="field"><label for="f-place">${esc(sk?.placeLabel||"Lieu")}</label><select id="f-place"><option value="">${none("place")}</option>${zs}</select></div>`:"")+
+      (F.includes("note")?`<div class="field"><label for="f-note">${esc(sk?.noteLabel||"Précisions")}</label><textarea id="f-note" placeholder="${esc(sk?.notePlaceholder||"Ce que tu fais, ce que tu veux savoir…")}"></textarea></div>`:"");
     b=`<div class="eyebrow">${sk?"Compétence":"Demande"}</div><h3>${esc(sk?sk.n:"Autre demande au MJ")}</h3>${sk?`<p>${esc(sk.d)}</p>`:""}
-      <div class="field"><label for="f-target">Cible (joueur)</label><select id="f-target"><option value="">Aucune</option>${opts}</select></div>
-      <div class="field"><label for="f-place">Lieu</label><select id="f-place"><option value="">Aucun</option>${zs}</select></div>
-      <div class="field"><label for="f-note">Précisions</label><textarea id="f-note" placeholder="Ce que tu fais, ce que tu veux savoir…"></textarea></div>
+      ${fields}
       ${sk&&sk.max?`<p style="font-size:14px;color:var(--muted)">Cet usage sera décompté tout de suite.</p>`:""}
       <div class="btns"><button class="btn ghost" data-act="close">Annuler</button><button class="btn go" data-act="send">Envoyer au MJ</button></div>`;
   }
@@ -359,8 +362,10 @@ document.addEventListener("click",e=>{
       if(used(ME.cid,k)>=sk.max){toast("Plus d'usage disponible.");break}
       sendRequest({si:k,target:"",place:"",note:"Veut te voir en privé pour utiliser cette compétence : viens l'assister."});
       toast("Le MJ est prévenu, il vient te voir");break}
-    case "send":{const f={si:sheet.i,target:$("f-target").value,place:$("f-place").value,note:$("f-note").value.trim()};
+    case "send":{const v=id=>($(id)?.value||"").trim(),f={si:sheet.i,target:v("f-target"),place:v("f-place"),note:v("f-note")};
       const sk=f.si>=0?ME.data.skills[f.si]:null;
+      const miss=(sk?.required||[]).find(k=>!f[k]);
+      if(miss){toast({target:"Choisis un joueur.",place:"Choisis une salle.",note:"Écris ta précision."}[miss]);break}
       if(sk&&sk.max&&used(ME.cid,f.si)>=sk.max){toast("Plus d'usage disponible.");closeSheet();break}
       if(!CONFIGURED){toast("Base de données non configurée.");break}
       sendRequest(f);closeSheet();toast("Demande envoyée au MJ");break}
