@@ -4,7 +4,7 @@ import {getFirestore,doc,collection,onSnapshot,setDoc,addDoc,updateDoc,writeBatc
   from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 
 /* ---------- ÉTAT ---------- */
-const VERSION="v0.2.15";
+const VERSION="v0.2.16";
 const CONFIGURED=firebaseConfig.apiKey&&!String(firebaseConfig.apiKey).startsWith("COLLER");
 let db,stateRef,logCol,noticeCol;
 let ROSTER=null;            // { players:[{id,tile}], zones:[{id,name}] } (public)
@@ -271,7 +271,7 @@ function infoCards(c){
 }
 function invCard(cid,editable){
   const inv=invOf(cid);
-  return `<div class="card"><h3>Inventaire</h3><div class="inv">${inv.length?inv.map((n,i)=>editable?`<button data-act="inv" data-i="${i}">– ${esc(n)}</button>`:`<button data-act="iteminfo" data-i="${i}">– ${esc(n)}</button>`).join(""):`<div class="none">-</div>`}</div></div>`;
+  return `<div class="card"><h3>Inventaire</h3><div class="inv">${inv.length?inv.map((n,i)=>editable?`<button data-act="inv" data-i="${i}">– ${esc(n)}</button>`:`<button data-act="iteminfo" data-i="${i}">– ${esc(n)}${ST.desc[n]?`<small class="idesc">${esc(ST.desc[n])}</small>`:""}</button>`).join(""):`<div class="none">-</div>`}</div></div>`;
 }
 function reqLines(l){
   const bits=[];

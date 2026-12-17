@@ -137,3 +137,4 @@ button.req{min-height:56px}
 
 .big.undo{border-color:var(--brass)}
 .alertbox{position:sticky;top:8px;z-index:5;box-shadow:0 4px 16px rgba(0,0,0,.5)}
+.card .inv .idesc{display:block;margin-top:4px;font-family:var(--sans,inherit);font-size:15px;line-height:1.35;color:#1c1a15cc}
