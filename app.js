@@ -4,7 +4,7 @@ import {getFirestore,doc,collection,onSnapshot,setDoc,addDoc,updateDoc,writeBatc
   from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 
 /* ---------- ÉTAT ---------- */
-const VERSION="v27";
+const VERSION="v28";
 const CONFIGURED=firebaseConfig.apiKey&&!String(firebaseConfig.apiKey).startsWith("COLLER");
 let db,stateRef,logCol,noticeCol;
 let ROSTER=null;            // { players:[{id,tile}], zones:[{id,name}] } (public)
@@ -75,45 +75,90 @@ function updateTitle(){const n=ME?.role==="mj"?pending().length:0;document.title
 const fail=e=>{console.error(e);toast("Envoi impossible : vérifie la connexion.")};
 function logEntry(b,text){b.set(doc(logCol),{t:serverTimestamp(),kind:"mj",text})}
 function commit(b){b.commit().catch(fail)}
+const UNDO=[];   // actions du MJ annulables (mémoire de la session)
+function prevOf(k){
+  const p={};
+  if(k.items){p.items={};k.items.forEach(x=>{p.items[x]=ST.items[x]?{...ST.items[x]}:deleteField()})}
+  if(k.inv){p.inv={};k.inv.forEach(x=>{p.inv[x]=[...invOf(x)]})}
+  if(k.skills){p.skills={};k.skills.forEach(x=>{p.skills[x]=ST.skills[x]||0})}
+  return p;
+}
+function rec(label,keys,extra){const u={label,prev:prevOf(keys),...extra};UNDO.push(u);if(UNDO.length>30)UNDO.shift();return u}
+function undoLast(){
+  const u=UNDO.pop();if(!u)return;
+  const b=writeBatch(db);
+  b.set(stateRef,u.prev,{merge:true});
+  (u.notices||[]).forEach(r=>b.delete(r));
+  if(u.req)b.update(doc(db,"log",u.req),{status:"pending",reply:""});
+  logEntry(b,`Annulé : ${u.label}`);commit(b);
+  toast(`Annulé : ${u.label}`);draw();
+}
 function pickItem(sid,cid){
   const s=spot(sid),b=writeBatch(db);
+  rec(`${pname(cid)} récupère « ${s.name} »`,{items:[sid],inv:[cid]});
   b.set(stateRef,{items:{[sid]:{s:"taken",by:cid}},inv:{[cid]:[...invOf(cid),s.name]},desc:{[s.name]:s.pd||""}},{merge:true});
   logEntry(b,`${pname(cid)} récupère « ${s.name} » (${zname(s.zid)})`);commit(b);
 }
 function destroyItem(sid){
   const s=spot(sid),b=writeBatch(db);
+  rec(`« ${s.name} » détruit`,{items:[sid]});
   b.set(stateRef,{items:{[sid]:{s:"destroyed"}}},{merge:true});
   logEntry(b,`« ${s.name} » est détruit (${zname(s.zid)})`);commit(b);
 }
 function restoreItem(sid){
   const s=spot(sid),st=ST.items[sid],b=writeBatch(db),patch={items:{[sid]:deleteField()}};
+  rec(`« ${s.name} » remis en place`,{items:[sid],inv:st?.by?[st.by]:[]});
   if(st?.s==="taken"){const a=[...invOf(st.by)],i=a.indexOf(s.name);if(i>-1)a.splice(i,1);patch.inv={[st.by]:a}}
   b.set(stateRef,patch,{merge:true});logEntry(b,`« ${s.name} » est remis en place (${zname(s.zid)})`);commit(b);
 }
-const lostNotice=(b,cid,n)=>b.set(doc(noticeCol),{t:serverTimestamp(),to:cid,text:`Un objet a disparu de ton inventaire : « ${n} »`});
+const lostNotice=(b,cid,n)=>{const r=doc(noticeCol);b.set(r,{t:serverTimestamp(),to:cid,text:`Un objet a disparu de ton inventaire : « ${n} »`});return r};
 function dropInv(cid,i){
   const a=[...invOf(cid)],n=a.splice(i,1)[0],b=writeBatch(db);
   const patch={inv:{[cid]:a}},sp=allSpots().find(s=>s.name===n&&ST.items[s.id]?.s==="taken");
+  const u=rec(`« ${n} » de ${pname(cid)} détruit`,{inv:[cid],items:sp?[sp.id]:[]});
   if(sp)patch.items={[sp.id]:{s:"destroyed"}};   // la salle affiche aussi l'objet comme détruit
-  b.set(stateRef,patch,{merge:true});logEntry(b,`« ${n} » de ${pname(cid)} est détruit`);lostNotice(b,cid,n);commit(b);
+  b.set(stateRef,patch,{merge:true});logEntry(b,`« ${n} » de ${pname(cid)} est détruit`);u.notices=[lostNotice(b,cid,n)];commit(b);
 }
 function giveInv(cid,i,to){
   const a=[...invOf(cid)],n=a.splice(i,1)[0],b=writeBatch(db);
+  const u=rec(`« ${n} » donné de ${pname(cid)} à ${pname(to)}`,{inv:[cid,to]});
   b.set(stateRef,{inv:{[cid]:a,[to]:[...invOf(to),n]}},{merge:true});
-  logEntry(b,`« ${n} » passe de ${pname(cid)} à ${pname(to)}`);lostNotice(b,cid,n);commit(b);
+  logEntry(b,`« ${n} » passe de ${pname(cid)} à ${pname(to)}`);u.notices=[lostNotice(b,cid,n)];commit(b);
 }
 function setUsed(cid,i,val){
   const sk=char(cid).skills[i],b=writeBatch(db);
+  rec(`${sk.n} de ${pname(cid)} modifié`,{skills:[skey(cid,i)]});
   b.set(stateRef,{skills:{[skey(cid,i)]:val}},{merge:true});
   logEntry(b,`MJ : ${sk.n} de ${pname(cid)} → ${sk.max-val}/${sk.max} restant`);commit(b);
 }
 function answerReq(id,status,reply){
-  const l=LOG.find(x=>x.id===id),b=writeBatch(db);
+  const l=LOG.find(x=>x.id===id),b=writeBatch(db),refund=status==="refused"&&l.si!=null&&l.cid&&ST.skills[skey(l.cid,l.si)]>0&&l.counted;
+  const u=rec(`réponse à ${pname(l.cid)} (${l.skill||"demande"})`,{skills:refund?[skey(l.cid,l.si)]:[]},{req:id});
   b.update(doc(db,"log",id),{status,reply});
-  if(status==="refused"&&l.si!=null&&l.cid&&ST.skills[skey(l.cid,l.si)]>0&&l.counted)b.set(stateRef,{skills:{[skey(l.cid,l.si)]:increment(-1)}},{merge:true});
+  if(refund)b.set(stateRef,{skills:{[skey(l.cid,l.si)]:increment(-1)}},{merge:true});
+  if(l.cid){   // alerte persistante : le joueur la voit à l'ouverture de l'appli
+    const r=doc(noticeCol),nm=l.skill||"autre demande";
+    b.set(r,{t:serverTimestamp(),to:l.cid,text:`Le MJ a ${status==="refused"?"refusé":"traité"} ta demande (${nm})${reply?" : "+reply:""}`});u.notices=[r];
+  }
   commit(b);
 }
+function historyText(){
+  const fmt=l=>{const d=l.t?.toDate?l.t.toDate():new Date();return d.toLocaleString("fr-FR",{day:"2-digit",month:"2-digit",hour:"2-digit",minute:"2-digit"})};
+  const lines=[...LOG].reverse().map(l=>{
+    if(l.kind!=="req")return `${fmt(l)}  ${l.text}`;
+    const bits=[pname(l.cid),l.skill||"Demande libre"];if(l.target)bits.push("→ "+pname(l.target));if(l.place)bits.push(zname(l.place));
+    return `${fmt(l)}  ${bits.join(" · ")}${l.note?` « ${l.note} »`:""} [${STAT[l.status]||""}]${l.reply?` Réponse : ${l.reply}`:""}`;
+  });
+  return "Murder Party 2026 - historique\n\n"+lines.join("\n")+"\n";
+}
+async function exportHist(mode){
+  const t=historyText();
+  if(mode==="copy"){try{await navigator.clipboard.writeText(t);toast("Historique copié")}catch(e){toast("Copie impossible : utilise Télécharger.")}return}
+  const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([t],{type:"text/plain;charset=utf-8"}));a.download="historique-murder-party.txt";
+  document.body.appendChild(a);a.click();a.remove();
+}
 async function resetAll(){
+  UNDO.length=0;
   try{
     const snap=await getDocs(logCol);
     for(let i=0;i<snap.docs.length;i+=400){const b=writeBatch(db);snap.docs.slice(i,i+400).forEach(d=>b.delete(d.ref));await b.commit()}
@@ -173,6 +218,11 @@ function listen(){
     draw();
   },e=>{console.error(e);toast("Base de données inaccessible. Vérifie les règles Firestore.")});
   if(ME.role==="player"){
+    document.addEventListener("visibilitychange",async()=>{
+      if(document.visibilityState!=="visible")return;
+      try{const s=await getDocs(query(noticeCol,where("to","==",ME.cid)));
+        NOTICES=s.docs.map(d=>({id:d.id,...d.data()})).sort((a,b)=>ms(b)-ms(a));draw();if(NOTICES.length)window.scrollTo(0,0)}catch(e){}
+    });
     let firstN=true;
     onSnapshot(query(noticeCol,where("to","==",ME.cid)),snap=>{
       snap.docChanges().forEach(ch=>{if(!firstN&&ch.type==="added"&&!ch.doc.metadata.hasPendingWrites)toast(ch.doc.data().text,null,true)});
@@ -188,7 +238,6 @@ function listen(){
       if(first||ch.doc.metadata.hasPendingWrites){prev[l.id]=l.status;return}
       if(ME.role==="mj"&&ch.type==="added"&&l.kind==="alert")toast(l.text,"history",true);
       if(ME.role==="mj"&&ch.type==="added"&&l.kind==="req")toast(`À traiter : ${pname(l.cid)} · ${l.skill||"demande"}`,"inbox",true);
-      if(ME.role==="player"&&ch.type==="modified"&&prev[l.id]==="pending"&&l.status!=="pending")toast("Réponse du MJ à ta demande",null,true);
       prev[l.id]=l.status;
     });
     first=false;
@@ -260,7 +309,7 @@ function drawMJ(){
     const pend=pending(),done=LOG.filter(l=>l.kind==="req"&&l.status!=="pending");
     h=topbar("À traiter","home")+(pend.length?`<div class="list">`+pend.map(reqRow).join("")+`</div>`:`<div class="empty">Rien à traiter.</div>`)+(done.length?`<div class="sec">Déjà traitées</div><div class="list">`+done.map(reqRow).join("")+`</div>`:"");
   }else if(view.s==="history"){
-    h=topbar("Historique","home")+(LOG.length?`<div class="list">`+LOG.map(l=>l.kind==="req"?reqRow(l):`<div class="req mj"><time>${when(l)}</time><div class="b"><span>${esc(l.text)}</span></div></div>`).join("")+`</div>`:`<div class="empty">Rien pour l'instant.</div>`);
+    h=topbar("Historique","home")+`<div class="pair"><button class="btn" data-act="copy">Copier</button><button class="btn" data-act="download">Télécharger .txt</button></div>`+(LOG.length?`<div class="list">`+LOG.map(l=>l.kind==="req"?reqRow(l):`<div class="req mj"><time>${when(l)}</time><div class="b"><span>${esc(l.text)}</span></div></div>`).join("")+`</div>`:`<div class="empty">Rien pour l'instant.</div>`);
   }else if(view.s==="chars"){
     h=topbar("Personnages","home")+`<div class="grid">`+SCN.CHARACTERS.map(c=>{
       const left=c.skills.reduce((a,s,i)=>a+(s.max?s.max-used(c.id,i):0),0),tot=c.skills.reduce((a,s)=>a+s.max,0);
@@ -278,7 +327,7 @@ function drawMJ(){
     if(obj.length)h+=`<div class="sec">Objets</div><div class="list">`+obj.map(spotRow).join("")+`</div>`;
     if(obs.length)h+=`<div class="sec">À observer</div><div class="list">`+obs.map(spotRow).join("")+`</div>`;
   }
-  $("main").innerHTML=h;
+  $("main").innerHTML=h+(UNDO.length?`<div style="height:76px"></div><button class="undo" data-act="undo">↩ Annuler : ${esc(UNDO[UNDO.length-1].label)}</button>`:"");
 }
 function reqRow(l){
   return `<button class="req ${l.status}" data-act="req" data-v="${l.id}"><time>${when(l)}</time><div class="b">${reqLines(l)}${l.reply?`<small class="rep">Réponse : ${esc(l.reply)}</small>`:""}</div><span class="chip ${l.status}">${STAT[l.status]||""}</span></button>`;
@@ -308,7 +357,8 @@ function drawSheet(){
   if(sheet.t==="iteminfo"){const n=invOf(sheet.cid)[sheet.i];b=`<div class="eyebrow">Objet</div><h3>${esc(n)}</h3><p>${esc(ST.desc[n]||"Pas de description.")}</p><div class="btns"><button class="btn go" data-act="close">Fermer</button></div>`}
   if(sheet.t==="inv"){const n=invOf(sheet.cid)[sheet.i],sp=allSpots().find(x=>x.name===n);b=`<div class="eyebrow">Inventaire de ${esc(pname(sheet.cid))}</div><h3>${esc(n)}</h3>${sp?`<p>${esc(sp.d)}</p>`:""}<div class="btns"><button class="btn" data-act="askgive">Donner à…</button><button class="btn no" data-act="invdrop">Détruire</button></div><button class="btn ghost" data-act="close">Fermer</button>`}
   if(sheet.t==="give"){const n=invOf(sheet.cid)[sheet.i];b=`<div class="eyebrow">Donner « ${esc(n)} » à</div>${who("giveto")}<button class="btn ghost" data-act="close">Annuler</button>`}
-  if(sheet.t==="reset")b=`<div class="eyebrow">Confirmation</div><h3>Tout remettre à zéro ?</h3><p>Objets, inventaires, usages de compétences et historique sont effacés pour tout le monde.</p><div class="btns"><button class="btn ghost" data-act="close">Non</button><button class="btn no" data-act="confirm" data-v="reset">Oui, tout effacer</button></div>`;
+  if(sheet.t==="reset")b=`<div class="eyebrow">Confirmation</div><h3>Tout remettre à zéro ?</h3><p>Objets, inventaires, usages de compétences et historique sont effacés pour tout le monde.</p><div class="btns"><button class="btn ghost" data-act="close">Non</button><button class="btn no" data-act="reset2">Oui, continuer</button></div><button class="btn ghost" data-act="copy">Copier l'historique avant</button>`;
+  if(sheet.t==="reset2")b=`<div class="eyebrow">Dernière vérification</div><h3>Écris EFFACER pour confirmer</h3><p>Impossible à annuler.</p><div class="field"><input id="f-reset" autocapitalize="characters" autocomplete="off" placeholder="EFFACER"></div><div class="btns"><button class="btn ghost" data-act="close">Annuler</button><button class="btn no" data-act="confirm" data-v="reset">Tout effacer</button></div>`;
   if(sheet.t==="req"){
     const l=LOG.find(x=>x.id===sheet.id);
     if(!l){sheet=null;return drawSheet()}
@@ -400,7 +450,11 @@ document.addEventListener("click",e=>{
     case "spot":{const s=spot(v);openSheet(s.k==="obs"?{t:"obs",id:s.id}:(ST.items[s.id]?{t:"done",id:s.id}:{t:"obj",id:s.id}));break}
     case "ask":openSheet({t:v==="pick"?"pick":"destroy",id:sheet.id});break;
     case "who":pickItem(sheet.id,v);closeSheet();break;
-    case "confirm":if(v==="destroy")destroyItem(sheet.id);else{resetAll();view={s:"home"};draw()}closeSheet();break;
+    case "confirm":if(v==="destroy")destroyItem(sheet.id);else{if(($("f-reset")?.value||"").trim().toUpperCase()!=="EFFACER"){toast("Écris EFFACER pour confirmer.");break}resetAll();view={s:"home"};draw()}closeSheet();break;
+    case "undo":undoLast();break;
+    case "copy":exportHist("copy");break;
+    case "download":exportHist("download");break;
+    case "reset2":openSheet({t:"reset2"});break;
     case "restore":restoreItem(sheet.id);closeSheet();break;
     case "inv":openSheet({t:"inv",cid:view.id,i:+i});break;
     case "iteminfo":openSheet({t:"iteminfo",cid:ME.cid,i:+i});break;
