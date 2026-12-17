@@ -4,12 +4,12 @@ import {getFirestore,doc,collection,onSnapshot,setDoc,addDoc,updateDoc,writeBatc
   from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 
 /* ---------- ÉTAT ---------- */
-const VERSION="v0.2.14";
+const VERSION="v0.2.15";
 const CONFIGURED=firebaseConfig.apiKey&&!String(firebaseConfig.apiKey).startsWith("COLLER");
 let db,stateRef,logCol,noticeCol;
 let ROSTER=null;            // { players:[{id,tile}], zones:[{id,name}] } (public)
 let ME=null;                // { role:"mj"|"player", cid, data }
-let ST={skills:{},items:{},inv:{},desc:{}};   // état partagé de la partie
+let ST={skills:{},items:{},inv:{},desc:{},hint:{}};   // état partagé de la partie
 let NOTICES=[];             // alertes personnelles du joueur (objet volé…)
 let LOG=[];                 // historique (MJ : tout, joueur : ses demandes)
 let view={s:"home"},sheet=null,toastTarget=null;
@@ -96,7 +96,7 @@ function undoLast(){
 function pickItem(sid,cid){
   const s=spot(sid),b=writeBatch(db);
   rec(`${pname(cid)} récupère « ${s.name} »`,{items:[sid],inv:[cid]});
-  b.set(stateRef,{items:{[sid]:{s:"taken",by:cid}},inv:{[cid]:[...invOf(cid),s.name]},desc:{[s.name]:s.pd||""}},{merge:true});
+  b.set(stateRef,{items:{[sid]:{s:"taken",by:cid}},inv:{[cid]:[...invOf(cid),s.name]},desc:{[s.name]:s.pd||""},hint:{[s.name]:s.h||""}},{merge:true});
   logEntry(b,`${pname(cid)} récupère « ${s.name} » (${zname(s.zid)})`);commit(b);
 }
 function destroyItem(sid){
@@ -164,7 +164,7 @@ async function resetAll(){
     for(let i=0;i<snap.docs.length;i+=400){const b=writeBatch(db);snap.docs.slice(i,i+400).forEach(d=>b.delete(d.ref));await b.commit()}
     const ns=await getDocs(noticeCol);
     for(let i=0;i<ns.docs.length;i+=400){const b=writeBatch(db);ns.docs.slice(i,i+400).forEach(d=>b.delete(d.ref));await b.commit()}
-    await setDoc(stateRef,{skills:{},items:{},inv:{},desc:{}});
+    await setDoc(stateRef,{skills:{},items:{},inv:{},desc:{},hint:{}});
     await addDoc(logCol,{t:serverTimestamp(),kind:"mj",text:"Partie remise à zéro"});
   }catch(e){fail(e)}
 }
@@ -195,7 +195,7 @@ function refreshItems(){
   let h;
   if(steal&&!t)h=`<p class="hint">Choisis d'abord un joueur.</p>`;
   else if(!names.length)h=`<p class="hint">${steal?"Ce joueur n'a aucun objet suivi dans l'appli. Pour un papier ou autre chose, décris-le ci-dessous : le MJ sera prévenu.":"Tu n'as aucun objet à glisser. Décris ce que tu fais ci-dessous : le MJ sera prévenu."}</p>`;
-  else h=`<div class="field"><label for="f-item">${steal?"Objet à subtiliser":"Objet à glisser"}</label><select id="f-item"><option value="">Choisis…</option>${names.map((n,i)=>`<option value="${i}">${steal?"Objet "+(i+1):esc(n)}</option>`).join("")}</select></div>`;
+  else h=`<div class="field"><label for="f-item">${steal?"Objet à subtiliser":"Objet à glisser"}</label><select id="f-item"><option value="">Choisis…</option>${names.map((n,i)=>`<option value="${i}">${steal?esc(ST.hint[n]||"Un objet que tu ne distingues pas bien"):esc(n)}</option>`).join("")}</select></div>`;
   box.innerHTML=h;
 }
 function sendRequest(f){
@@ -209,11 +209,13 @@ function sendRequest(f){
 /* ---------- ÉCOUTE TEMPS RÉEL ---------- */
 function listen(){
   onSnapshot(stateRef,snap=>{
-    const d=snap.data()||{};ST={skills:d.skills||{},items:d.items||{},inv:d.inv||{},desc:d.desc||{}};
+    const d=snap.data()||{};ST={skills:d.skills||{},items:d.items||{},inv:d.inv||{},desc:d.desc||{},hint:d.hint||{}};
     if(ME.role==="mj"){   // complète les descriptions manquantes (objets pris avec une ancienne version)
       const miss={};
       Object.values(ST.inv).flat().forEach(n=>{{const sp=allSpots().find(x=>x.name===n);if(sp&&sp.pd&&ST.desc[n]!==sp.pd)miss[n]=sp.pd}});
       if(Object.keys(miss).length)setDoc(stateRef,{desc:miss},{merge:true}).catch(()=>{});
+      const mh={};Object.values(ST.inv).flat().forEach(n=>{const sp=allSpots().find(x=>x.name===n);if(sp&&sp.h&&ST.hint[n]!==sp.h)mh[n]=sp.h});
+      if(Object.keys(mh).length)setDoc(stateRef,{hint:mh},{merge:true}).catch(()=>{});
     }
     draw();
   },e=>{console.error(e);toast("Base de données inaccessible. Vérifie les règles Firestore.")});
