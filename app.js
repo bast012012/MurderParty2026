@@ -4,7 +4,7 @@ import {getFirestore,doc,collection,onSnapshot,setDoc,addDoc,updateDoc,writeBatc
   from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 
 /* ---------- ÉTAT ---------- */
-const VERSION="v28";
+const VERSION="v29";
 const CONFIGURED=firebaseConfig.apiKey&&!String(firebaseConfig.apiKey).startsWith("COLLER");
 let db,stateRef,logCol,noticeCol;
 let ROSTER=null;            // { players:[{id,tile}], zones:[{id,name}] } (public)
@@ -302,6 +302,7 @@ function drawMJ(){
       <button class="big" data-act="go" data-v="chars"><b>Personnages</b><span>${SCN.CHARACTERS.length} fiches · inventaire et compétences</span></button>
       <button class="big z" data-act="go" data-v="zones"><b>Zones</b><span>${SCN.ZONES.length} salles · objets et points d'observation</span></button>
       <div class="pair"><button class="big z" data-act="go" data-v="history"><b>Historique</b><span>${LOG.length} événements</span></button><button class="big z" data-act="go" data-v="memo"><b>Mémo</b><span>Visites, indices, verres</span></button></div>
+      ${UNDO.length?`<button class="big undo" data-act="undo"><b>↩ Annuler</b><span>${esc(UNDO[UNDO.length-1].label)}</span></button>`:""}
       <button class="small" data-act="reset">Remettre la partie à zéro</button><button class="small" data-act="logout">Changer de code · ${VERSION}</button></div>`;
   }else if(view.s==="memo"){
     h=topbar("Mémo MJ","home")+`<div class="memo"><p>${esc(SCN.MEMO.intro)}</p>`+SCN.MEMO.blocks.map(b=>`<h3>${esc(b[0])}</h3><p>${esc(b[1])}</p>`).join("")+`</div>`;
@@ -327,7 +328,7 @@ function drawMJ(){
     if(obj.length)h+=`<div class="sec">Objets</div><div class="list">`+obj.map(spotRow).join("")+`</div>`;
     if(obs.length)h+=`<div class="sec">À observer</div><div class="list">`+obs.map(spotRow).join("")+`</div>`;
   }
-  $("main").innerHTML=h+(UNDO.length?`<div style="height:76px"></div><button class="undo" data-act="undo">↩ Annuler : ${esc(UNDO[UNDO.length-1].label)}</button>`:"");
+  $("main").innerHTML=h;
 }
 function reqRow(l){
   return `<button class="req ${l.status}" data-act="req" data-v="${l.id}"><time>${when(l)}</time><div class="b">${reqLines(l)}${l.reply?`<small class="rep">Réponse : ${esc(l.reply)}</small>`:""}</div><span class="chip ${l.status}">${STAT[l.status]||""}</span></button>`;
