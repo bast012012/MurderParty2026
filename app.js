@@ -4,7 +4,7 @@ import {getFirestore,doc,collection,onSnapshot,setDoc,addDoc,updateDoc,writeBatc
   from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 
 /* ---------- ÉTAT ---------- */
-const VERSION="v0.2.11";
+const VERSION="v0.2.12";
 const CONFIGURED=firebaseConfig.apiKey&&!String(firebaseConfig.apiKey).startsWith("COLLER");
 let db,stateRef,logCol,noticeCol;
 let ROSTER=null;            // { players:[{id,tile}], zones:[{id,name}] } (public)
@@ -284,7 +284,7 @@ const noticesHtml=()=>NOTICES.length?`<div class="alertbox">${NOTICES.map(n=>`<d
 function drawPlayer(){
   const c=ME.data,mine=LOG.filter(l=>l.kind==="req");
   $("main").innerHTML=`<div class="top"><h2>${esc(c.name)}</h2></div>
-  <div class="eyebrow">${esc(c.role)}${c.secret?` · <span class="secret">${esc(c.secret)}</span>`:""}</div>
+  <div class="eyebrow">${esc(c.role)}${c.secret?` · ${esc(c.secret)}`:""}</div>
   ${noticesHtml()}${invCard(c.id,false)}${skillCard(c,false)}
   <button class="big z" data-act="use" data-i="-1"><b>Autre demande au MJ</b><span>Une action qui n'est pas une compétence</span></button>
   <div class="sec">Mes demandes</div>
