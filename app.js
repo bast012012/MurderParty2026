@@ -4,7 +4,7 @@ import {getFirestore,doc,collection,onSnapshot,setDoc,addDoc,updateDoc,writeBatc
   from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 
 /* ---------- ÉTAT ---------- */
-const VERSION="v0.6.12";
+const VERSION="v0.6.13";
 const CONFIGURED=firebaseConfig.apiKey&&!String(firebaseConfig.apiKey).startsWith("COLLER");
 let db,stateRef,logCol,noticeCol;
 let ROSTER=null;            // { players:[{id,tile}], zones:[{id,name}] } (public)
@@ -24,7 +24,7 @@ const SC=()=>ME.data;                       // scénario complet (MJ uniquement)
 const char=id=>SC().CHARACTERS.find(c=>c.id===id);
 const zone=id=>SC().ZONES.find(z=>z.id===id);
 const allSpots=()=>SC().ZONES.flatMap(z=>z.spots.map(s=>({...s,zid:z.id})));
-const startItems=()=>SC().CHARACTERS.flatMap(c=>(c.start||[]).map(s=>({...s,cid:c.id})));
+const startItems=()=>SC().CHARACTERS.flatMap(c=>(c.start||[]).flatMap(s=>s.empty?[{...s,cid:c.id},{h:s.h,...s.empty,cid:c.id}]:[{...s,cid:c.id}]));   // + version « vide » des objets qui se vident
 const defOf=n=>allSpots().find(x=>x.name===n)||startItems().find(x=>x.name===n);
 const spot=id=>allSpots().find(s=>s.id===id);
 const label=s=>s.k==="obj"?s.name:s.place;
@@ -221,6 +221,10 @@ function listen(){
       if(Object.keys(mh).length)setDoc(stateRef,{hint:mh},{merge:true}).catch(()=>{});
       const seed={};SC().CHARACTERS.forEach(c=>{if(c.start?.length&&!(c.id in ST.inv))seed[c.id]=c.start.map(s=>s.name)});   // objets de départ
       if(Object.keys(seed).length)setDoc(stateRef,{inv:seed},{merge:true}).catch(()=>{});
+      const fix={};SC().CHARACTERS.forEach(c=>(c.start||[]).forEach(s=>{if(!s.empty)return;   // objet qui se vide quand la compétence liée est épuisée
+        const full=used(c.id,s.empty.si)<c.skills[s.empty.si].max,want=full?s.name:s.empty.name,other=full?s.empty.name:s.name;
+        Object.entries(ST.inv).forEach(([k,a])=>{const cur=fix[k]||a;if(cur.includes(other))fix[k]=cur.map(n=>n===other?want:n)})}));
+      if(Object.keys(fix).length)setDoc(stateRef,{inv:fix},{merge:true}).catch(()=>{});
     }
     draw();
   },e=>{console.error(e);toast("Base de données inaccessible. Vérifie les règles Firestore.")});
