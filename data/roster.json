@@ -27,6 +27,10 @@
       {
          "id" : "c7",
          "tile" : "Jessica la Ménestrelle"
+      },
+      {
+         "id" : "c8",
+         "tile" : "Simon le Voyageur"
       }
    ],
    "zones" : [

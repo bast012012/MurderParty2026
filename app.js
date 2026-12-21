@@ -4,7 +4,7 @@ import {getFirestore,doc,collection,onSnapshot,setDoc,addDoc,updateDoc,writeBatc
   from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 
 /* ---------- ÉTAT ---------- */
-const VERSION="v0.4.5";
+const VERSION="v0.6.1";
 const CONFIGURED=firebaseConfig.apiKey&&!String(firebaseConfig.apiKey).startsWith("COLLER");
 let db,stateRef,logCol,noticeCol;
 let ROSTER=null;            // { players:[{id,tile}], zones:[{id,name}] } (public)
@@ -24,6 +24,8 @@ const SC=()=>ME.data;                       // scénario complet (MJ uniquement)
 const char=id=>SC().CHARACTERS.find(c=>c.id===id);
 const zone=id=>SC().ZONES.find(z=>z.id===id);
 const allSpots=()=>SC().ZONES.flatMap(z=>z.spots.map(s=>({...s,zid:z.id})));
+const startItems=()=>SC().CHARACTERS.flatMap(c=>(c.start||[]).map(s=>({...s,cid:c.id})));
+const defOf=n=>allSpots().find(x=>x.name===n)||startItems().find(x=>x.name===n);
 const spot=id=>allSpots().find(s=>s.id===id);
 const label=s=>s.k==="obj"?s.name:s.place;
 const when=l=>{const d=l.t?.toDate?l.t.toDate():new Date();return d.toLocaleTimeString("fr-FR",{hour:"2-digit",minute:"2-digit"})};
@@ -212,10 +214,12 @@ function listen(){
     const d=snap.data()||{};ST={skills:d.skills||{},items:d.items||{},inv:d.inv||{},desc:d.desc||{},hint:d.hint||{}};
     if(ME.role==="mj"){   // complète les descriptions manquantes (objets pris avec une ancienne version)
       const miss={};
-      Object.values(ST.inv).flat().forEach(n=>{{const sp=allSpots().find(x=>x.name===n);if(sp&&sp.pd&&ST.desc[n]!==sp.pd)miss[n]=sp.pd}});
+      Object.values(ST.inv).flat().forEach(n=>{{const sp=defOf(n);if(sp&&sp.pd&&ST.desc[n]!==sp.pd)miss[n]=sp.pd}});
       if(Object.keys(miss).length)setDoc(stateRef,{desc:miss},{merge:true}).catch(()=>{});
-      const mh={};Object.values(ST.inv).flat().forEach(n=>{const sp=allSpots().find(x=>x.name===n);if(sp&&sp.h&&ST.hint[n]!==sp.h)mh[n]=sp.h});
+      const mh={};Object.values(ST.inv).flat().forEach(n=>{const sp=defOf(n);if(sp&&sp.h&&ST.hint[n]!==sp.h)mh[n]=sp.h});
       if(Object.keys(mh).length)setDoc(stateRef,{hint:mh},{merge:true}).catch(()=>{});
+      const seed={};SC().CHARACTERS.forEach(c=>{if(c.start?.length&&!(c.id in ST.inv))seed[c.id]=c.start.map(s=>s.name)});   // objets de départ
+      if(Object.keys(seed).length)setDoc(stateRef,{inv:seed},{merge:true}).catch(()=>{});
     }
     draw();
   },e=>{console.error(e);toast("Base de données inaccessible. Vérifie les règles Firestore.")});
@@ -358,7 +362,7 @@ function drawSheet(){
   if(sheet.t==="destroy")b=`<div class="eyebrow">Confirmation</div><h3>Détruire « ${esc(s.name)} » ?</h3><p>L'objet disparaît de la partie.</p><div class="btns"><button class="btn ghost" data-act="close">Non</button><button class="btn no" data-act="confirm" data-v="destroy">Oui, détruire</button></div>`;
   if(sheet.t==="done"){const st=ST.items[s.id];b=`<div class="eyebrow">Objet · ${esc(s.place)}</div><h3>${esc(s.name)}</h3><p><b>${st?.s==="taken"?"Ramassé par "+esc(pname(st.by))+".":"Détruit."}</b></p><p>${esc(s.d)}</p>${testsHtml(s)}<div class="btns"><button class="btn" data-act="restore">Remettre en place</button><button class="btn go" data-act="close">Fermer</button></div>`}
   if(sheet.t==="iteminfo"){const n=invOf(sheet.cid)[sheet.i];b=`<div class="eyebrow">Objet</div><h3>${esc(n)}</h3><p>${esc(ST.desc[n]||"Pas de description.")}</p><div class="btns"><button class="btn go" data-act="close">Fermer</button></div>`}
-  if(sheet.t==="inv"){const n=invOf(sheet.cid)[sheet.i],sp=allSpots().find(x=>x.name===n);b=`<div class="eyebrow">Inventaire de ${esc(pname(sheet.cid))}</div><h3>${esc(n)}</h3>${sp?`<p>${esc(sp.d)}</p>`:""}<div class="btns"><button class="btn" data-act="askgive">Donner à…</button><button class="btn no" data-act="invdrop">Détruire</button></div><button class="btn ghost" data-act="close">Fermer</button>`}
+  if(sheet.t==="inv"){const n=invOf(sheet.cid)[sheet.i],sp=defOf(n);b=`<div class="eyebrow">Inventaire de ${esc(pname(sheet.cid))}</div><h3>${esc(n)}</h3>${sp?`<p>${esc(sp.d||sp.pd)}</p>`:""}<div class="btns"><button class="btn" data-act="askgive">Donner à…</button><button class="btn no" data-act="invdrop">Détruire</button></div><button class="btn ghost" data-act="close">Fermer</button>`}
   if(sheet.t==="give"){const n=invOf(sheet.cid)[sheet.i];b=`<div class="eyebrow">Donner « ${esc(n)} » à</div>${who("giveto")}<button class="btn ghost" data-act="close">Annuler</button>`}
   if(sheet.t==="reset")b=`<div class="eyebrow">Confirmation</div><h3>Tout remettre à zéro ?</h3><p>Objets, inventaires, usages de compétences et historique sont effacés pour tout le monde.</p><div class="btns"><button class="btn ghost" data-act="close">Non</button><button class="btn no" data-act="reset2">Oui, continuer</button></div><button class="btn ghost" data-act="copy">Copier l'historique avant</button>`;
   if(sheet.t==="reset2")b=`<div class="eyebrow">Dernière vérification</div><h3>Écris EFFACER pour confirmer</h3><p>Impossible à annuler.</p><div class="field"><input id="f-reset" autocapitalize="characters" autocomplete="off" placeholder="EFFACER"></div><div class="btns"><button class="btn ghost" data-act="close">Annuler</button><button class="btn no" data-act="confirm" data-v="reset">Tout effacer</button></div>`;
