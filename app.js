@@ -4,7 +4,7 @@ import {getFirestore,doc,collection,onSnapshot,setDoc,addDoc,updateDoc,writeBatc
   from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 
 /* ---------- ÉTAT ---------- */
-const VERSION="v0.6.17";
+const VERSION="v0.6.18";
 const CONFIGURED=firebaseConfig.apiKey&&!String(firebaseConfig.apiKey).startsWith("COLLER");
 let db,stateRef,logCol,noticeCol;
 let ROSTER=null;            // { players:[{id,tile}], zones:[{id,name}] } (public)
@@ -196,7 +196,7 @@ function refreshItems(){
   sheet.names=[...names];
   let h;
   if(steal&&!t)h=`<p class="hint">Choisis d'abord un joueur.</p>`;
-  else if(!names.length)h=`<p class="hint">${steal?"Ce joueur n'a aucun objet suivi dans l'appli. Pour un papier ou autre chose, décris-le ci-dessous : le MJ sera prévenu.":"Tu n'as aucun objet à glisser. Décris ce que tu fais ci-dessous : le MJ sera prévenu."}</p>`;
+  else if(!names.length)h=`<p class="hint">${steal?"Ce joueur n'a aucun objet sur lui.":"Tu n'as aucun objet à glisser."}</p>`;
   else h=`<div class="field"><label for="f-item">${steal?"Objet à subtiliser":"Objet à glisser"}</label><select id="f-item"><option value="">Choisis…</option>${names.map((n,i)=>`<option value="${i}">${steal?esc(ST.hint[n]||"Un objet que tu ne distingues pas bien"):esc(n)}</option>`).join("")}</select></div>`;
   box.innerHTML=h;
 }
@@ -386,8 +386,7 @@ function drawSheet(){
     const stealForm=sk?.mode==="steal"
       ?`<div class="field"><label for="f-target">Joueur visé</label><select id="f-target"><option value="">Choisis…</option>${opts}</select></div>
       <div class="field"><label for="f-kind">Action</label><select id="f-kind"><option value="steal">Lui subtiliser un objet</option><option value="plant">Lui glisser un objet à moi</option></select></div>
-      <div id="f-items"></div>
-      <div class="field"><label for="f-note">Précisions (facultatif)</label><textarea id="f-note"></textarea></div>`:"";
+      <div id="f-items"></div>`:"";
     const fields=stealForm||
       (F.includes("target")?`<div class="field"><label for="f-target">${esc(sk?.targetLabel||"Cible (joueur)")}</label><select id="f-target"><option value="">${none("target")}</option>${opts}</select></div>`:"")+
       (F.includes("place")?`<div class="field"><label for="f-place">${esc(sk?.placeLabel||"Salle annexe")}</label><select id="f-place"><option value="">${none("place")}</option>${zs}</select></div>`:"")+
@@ -500,13 +499,10 @@ document.addEventListener("click",e=>{
         if(!CONFIGURED){toast("Base de données non configurée.");break}
         if(used(ME.cid,f.si)>=sk.max){toast("Plus d'usage disponible.");closeSheet();break}
         const kind=$("f-kind").value;
-        if($("f-item")){
-          const idx=$("f-item").value;
-          if(idx===""){toast("Choisis un objet.");break}
-          swapItem(kind,f.target,sheet.names[+idx],f.si);closeSheet();break;
-        }
-        if(!f.note){toast("Décris ce que tu fais.");break}
-        f.note=(kind==="steal"?"Veut subtiliser : ":"Veut glisser : ")+f.note;
+        if(!$("f-item")){toast(kind==="steal"?"Ce joueur n'a aucun objet sur lui.":"Tu n'as aucun objet à glisser.");break}   // vol / dépôt : jamais de demande au MJ
+        const idx=$("f-item").value;
+        if(idx===""){toast("Choisis un objet.");break}
+        swapItem(kind,f.target,sheet.names[+idx],f.si);closeSheet();break;
       }
       if(sk&&sk.max&&used(ME.cid,f.si)>=sk.max){toast("Plus d'usage disponible.");closeSheet();break}
       if(!CONFIGURED){toast("Base de données non configurée.");break}
