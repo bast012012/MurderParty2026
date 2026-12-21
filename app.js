@@ -4,7 +4,7 @@ import {getFirestore,doc,collection,onSnapshot,setDoc,addDoc,updateDoc,writeBatc
   from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 
 /* ---------- ÉTAT ---------- */
-const VERSION="v0.6.13";
+const VERSION="v0.6.14";
 const CONFIGURED=firebaseConfig.apiKey&&!String(firebaseConfig.apiKey).startsWith("COLLER");
 let db,stateRef,logCol,noticeCol;
 let ROSTER=null;            // { players:[{id,tile}], zones:[{id,name}] } (public)
@@ -375,7 +375,7 @@ function drawSheet(){
     const l=LOG.find(x=>x.id===sheet.id);
     if(!l){sheet=null;return drawSheet()}
     b=`<div class="eyebrow">${when(l)} · ${esc(STAT[l.status]||"")}</div><h3>${esc(pname(l.cid))}</h3><div class="req" style="border:0;padding:0;background:none"><div class="b">${reqLines(l)}</div></div>`+
-      (l.status==="pending"?`<div class="field"><label for="f-reply">Réponse au joueur (facultatif)</label><textarea id="f-reply" placeholder="Ex : OUI, une présence impie a touché cet objet."></textarea></div><div class="btns"><button class="btn no" data-act="refuse">Refuser</button><button class="btn go" data-act="accept">Traité</button></div><button class="btn ghost" data-act="close">Plus tard</button>`
+      (l.status==="pending"?`<div class="field"><label for="f-reply">Réponse au joueur (facultatif)</label><textarea id="f-reply"></textarea></div><div class="btns"><button class="btn no" data-act="refuse">Refuser</button><button class="btn go" data-act="accept">Traité</button></div><button class="btn ghost" data-act="close">Plus tard</button>`
       :`${l.reply?`<p>Réponse : ${esc(l.reply)}</p>`:""}<div class="btns"><button class="btn go" data-act="close">Fermer</button></div>`);
   }
   if(sheet.t==="use"){
@@ -387,11 +387,11 @@ function drawSheet(){
       ?`<div class="field"><label for="f-target">Joueur visé</label><select id="f-target"><option value="">Choisis…</option>${opts}</select></div>
       <div class="field"><label for="f-kind">Action</label><select id="f-kind"><option value="steal">Lui subtiliser un objet</option><option value="plant">Lui glisser un objet à moi</option></select></div>
       <div id="f-items"></div>
-      <div class="field"><label for="f-note">Précisions (facultatif)</label><textarea id="f-note" placeholder="Pour un papier ou autre chose, décris-le ici : le MJ sera prévenu."></textarea></div>`:"";
+      <div class="field"><label for="f-note">Précisions (facultatif)</label><textarea id="f-note"></textarea></div>`:"";
     const fields=stealForm||
       (F.includes("target")?`<div class="field"><label for="f-target">${esc(sk?.targetLabel||"Cible (joueur)")}</label><select id="f-target"><option value="">${none("target")}</option>${opts}</select></div>`:"")+
       (F.includes("place")?`<div class="field"><label for="f-place">${esc(sk?.placeLabel||"Salle annexe")}</label><select id="f-place"><option value="">${none("place")}</option>${zs}</select></div>`:"")+
-      (F.includes("note")?`<div class="field"><label for="f-note">${esc(sk?.noteLabel||"Précisions")}</label><textarea id="f-note" placeholder="${esc(sk?.notePlaceholder||"Ce que tu fais, ce que tu veux savoir…")}"></textarea></div>`:"");
+      (F.includes("note")?`<div class="field"><label for="f-note">${esc(sk?.noteLabel||"Précisions")}</label><textarea id="f-note"></textarea></div>`:"");
     b=`<div class="eyebrow">${sk?"Compétence":"Demande"}</div><h3>${esc(sk?sk.n:"Autre demande au MJ")}</h3>${sk?`<p>${esc(sk.d)}</p>`:""}
       ${fields}
       ${sk&&sk.max?`<p style="font-size:14px;color:var(--muted)">Cet usage sera décompté tout de suite.</p>`:""}
