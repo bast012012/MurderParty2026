@@ -4,7 +4,7 @@ import {getFirestore,doc,collection,onSnapshot,setDoc,addDoc,updateDoc,writeBatc
   from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 
 /* ---------- ÉTAT ---------- */
-const VERSION="v0.6.3";
+const VERSION="v0.6.4";
 const CONFIGURED=firebaseConfig.apiKey&&!String(firebaseConfig.apiKey).startsWith("COLLER");
 let db,stateRef,logCol,noticeCol;
 let ROSTER=null;            // { players:[{id,tile}], zones:[{id,name}] } (public)
@@ -203,7 +203,8 @@ function refreshItems(){
 function sendRequest(f){
   const cid=ME.cid,sk=f.si>=0?ME.data.skills[f.si]:null,b=writeBatch(db);
   const counted=!!(sk&&sk.max>0);
-  b.set(doc(logCol),{t:serverTimestamp(),kind:"req",cid,si:sk?f.si:null,skill:sk?sk.n:null,target:f.target||"",place:f.place||"",note:f.note||"",auto:!!f.auto,status:"pending",reply:"",counted});
+  b.set(doc(logCol),{t:serverTimestamp(),kind:"req",cid,si:sk?f.si:null,skill:sk?sk.n:null,target:f.target||"",place:f.place||"",note:f.note||"",auto:!!f.auto,status:f.reply!=null?"done":"pending",reply:f.reply||"",counted});
+  if(f.reply!=null)b.set(doc(noticeCol),{t:serverTimestamp(),to:cid,text:`${sk.n} (${pname(f.target)}) : ${f.reply}`});   // réponse automatique
   if(counted)b.set(stateRef,{skills:{[skey(cid,f.si)]:increment(1)}},{merge:true});
   commit(b);
 }
@@ -243,7 +244,7 @@ function listen(){
       const l={id:ch.doc.id,...ch.doc.data()};
       if(first||ch.doc.metadata.hasPendingWrites){prev[l.id]=l.status;return}
       if(ME.role==="mj"&&ch.type==="added"&&l.kind==="alert")toast(l.text,"history",true);
-      if(ME.role==="mj"&&ch.type==="added"&&l.kind==="req")toast(`À traiter : ${pname(l.cid)} · ${l.skill||"demande"}`,"inbox",true);
+      if(ME.role==="mj"&&ch.type==="added"&&l.kind==="req"&&l.status==="pending")toast(`À traiter : ${pname(l.cid)} · ${l.skill||"demande"}`,"inbox",true);
       prev[l.id]=l.status;
     });
     first=false;
@@ -505,6 +506,7 @@ document.addEventListener("click",e=>{
       }
       if(sk&&sk.max&&used(ME.cid,f.si)>=sk.max){toast("Plus d'usage disponible.");closeSheet();break}
       if(!CONFIGURED){toast("Base de données non configurée.");break}
+      if(sk?.answers){f.reply=sk.answers[f.target]||"Ton frère ne t'en avait jamais parlé.";sendRequest(f);closeSheet();toast(`${pname(f.target)} : ${f.reply}`);break}
       sendRequest(f);closeSheet();toast("Demande envoyée au MJ");break}
     case "dismiss":deleteDoc(doc(db,"notices",v)).catch(fail);break;
     case "logout":logout();break;
