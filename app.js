@@ -4,7 +4,7 @@ import {getFirestore,doc,collection,onSnapshot,setDoc,addDoc,updateDoc,writeBatc
   from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 
 /* ---------- ÉTAT ---------- */
-const VERSION="v0.11.5";
+const VERSION="v0.11.6";
 const CONFIGURED=firebaseConfig.apiKey&&!String(firebaseConfig.apiKey).startsWith("COLLER");
 let db,stateRef,logCol,noticeCol;
 let ROSTER=null;            // { players:[{id,tile}], zones:[{id,name}] } (public)
@@ -205,6 +205,7 @@ function refreshItems(){
   box.innerHTML=h;
 }
 const groups=si=>LOG.filter(l=>l.kind==="req"&&l.si===si&&l.targets?.length&&l.status!=="refused").map(l=>l.targets);   // groupes déjà testés
+const blocked=(si,p,v)=>!p.includes(v)&&groups(si).some(g=>g.includes(v)&&p.some(x=>g.includes(x)));   // un seul joueur déjà testé par essai
 function sendRequest(f){
   const cid=ME.cid,sk=f.si>=0?ME.data.skills[f.si]:null,b=writeBatch(db);
   const counted=!!(sk&&sk.max>0);
@@ -492,8 +493,9 @@ document.addEventListener("click",e=>{
     case "use":openSheet({t:"use",i:+i});break;
     case "pickp":{const n=ME.data.skills[sheet.i].pick.n,p=sheet.picked=sheet.picked||[],at=p.indexOf(v);
       if(at>-1)p.splice(at,1);else if(p.length>=n){toast(`Tu as déjà choisi ${n} joueurs : touches-en un pour l'enlever.`);break}
-      else if(groups(sheet.i).some(g=>g.includes(v)&&p.some(x=>g.includes(x)))){toast("Tu ne peux reprendre qu'un seul joueur déjà testé.");break}else p.push(v);
-      bt.setAttribute("aria-pressed",at<0);$("pick-n").textContent=p.length;break}
+      else if(blocked(sheet.i,p,v)){toast("Tu ne peux reprendre qu'un seul joueur déjà testé.");break}else p.push(v);
+      bt.setAttribute("aria-pressed",at<0);$("pick-n").textContent=p.length;
+      document.querySelectorAll('[data-act="pickp"]').forEach(x=>{x.disabled=blocked(sheet.i,p,x.dataset.v)});break}
     case "usenow":{
       const k=+i,sk=ME.data.skills[k];
       if(!CONFIGURED){toast("Base de données non configurée.");break}

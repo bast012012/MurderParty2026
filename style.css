@@ -139,3 +139,4 @@ button.req{min-height:56px}
 .alertbox{position:sticky;top:8px;z-index:5;box-shadow:0 4px 16px rgba(0,0,0,.5)}
 .who .btn[aria-pressed="true"]{background:var(--brass);border-color:var(--brass);color:#1a1608}
 .field .btn{color:var(--bone)}
+.who .btn:disabled{opacity:.35;cursor:not-allowed}
