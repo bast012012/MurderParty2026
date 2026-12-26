@@ -4,7 +4,7 @@ import {getFirestore,doc,collection,onSnapshot,setDoc,addDoc,updateDoc,writeBatc
   from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 
 /* ---------- ÉTAT ---------- */
-const VERSION="v0.11.3";
+const VERSION="v0.11.4";
 const CONFIGURED=firebaseConfig.apiKey&&!String(firebaseConfig.apiKey).startsWith("COLLER");
 let db,stateRef,logCol,noticeCol;
 let ROSTER=null;            // { players:[{id,tile}], zones:[{id,name}] } (public)
@@ -16,6 +16,7 @@ let view={s:"home"},sheet=null,toastTarget=null;
 const $=id=>document.getElementById(id);
 const esc=t=>String(t??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const pname=cid=>ROSTER.players.find(p=>p.id===cid)?.tile||cid;
+const tnames=l=>l.targets?.length?l.targets.map(pname).join(", "):l.target?pname(l.target):"";   // un ou plusieurs joueurs visés
 const zname=id=>ROSTER.zones.find(z=>z.id===id)?.name||"";
 const skey=(cid,i)=>`${cid}_${i}`;
 const used=(cid,i)=>ST.skills[skey(cid,i)]||0;
@@ -148,7 +149,7 @@ function historyText(){
   const fmt=l=>{const d=l.t?.toDate?l.t.toDate():new Date();return d.toLocaleString("fr-FR",{day:"2-digit",month:"2-digit",hour:"2-digit",minute:"2-digit"})};
   const lines=[...LOG].reverse().map(l=>{
     if(l.kind!=="req")return `${fmt(l)}  ${l.text}`;
-    const bits=[pname(l.cid),l.skill||"Demande libre"];if(l.target)bits.push("→ "+pname(l.target));if(l.place)bits.push(zname(l.place));
+    const bits=[pname(l.cid),l.skill||"Demande libre"];if(tnames(l))bits.push("→ "+tnames(l));if(l.place)bits.push(zname(l.place));
     return `${fmt(l)}  ${bits.join(" · ")}${l.note?` « ${l.note} »`:""} [${STAT[l.status]||""}]${l.reply?` Réponse : ${l.reply}`:""}`;
   });
   return "Murder Party 2026 - historique\n\n"+lines.join("\n")+"\n";
@@ -203,8 +204,8 @@ function refreshItems(){
 function sendRequest(f){
   const cid=ME.cid,sk=f.si>=0?ME.data.skills[f.si]:null,b=writeBatch(db);
   const counted=!!(sk&&sk.max>0);
-  b.set(doc(logCol),{t:serverTimestamp(),kind:"req",cid,si:sk?f.si:null,skill:sk?sk.n:null,target:f.target||"",place:f.place||"",note:f.note||"",auto:!!f.auto,status:f.reply!=null?"done":"pending",reply:f.reply||"",counted});
-  if(f.reply!=null)b.set(doc(noticeCol),{t:serverTimestamp(),to:cid,text:`${sk.n} (${pname(f.target)}) : ${f.reply}`});   // réponse automatique
+  b.set(doc(logCol),{t:serverTimestamp(),kind:"req",cid,si:sk?f.si:null,skill:sk?sk.n:null,target:f.target||"",...(f.targets?{targets:f.targets}:{}),place:f.place||"",note:f.note||"",auto:!!f.auto,status:f.reply!=null?"done":"pending",reply:f.reply||"",counted});
+  if(f.reply!=null)b.set(doc(noticeCol),{t:serverTimestamp(),to:cid,text:`${sk.n} (${tnames(f)}) : ${f.reply}`});   // réponse automatique
   if(counted)b.set(stateRef,{skills:{[skey(cid,f.si)]:increment(1)}},{merge:true});
   commit(b);
 }
@@ -284,7 +285,7 @@ function invCard(cid,editable){
 }
 function reqLines(l){
   const bits=[];
-  if(l.target)bits.push("→ "+pname(l.target));
+  if(tnames(l))bits.push("→ "+tnames(l));
   if(l.place)bits.push(zname(l.place));
   return `<span>${esc(pname(l.cid))} · ${esc(l.skill||"Demande libre")}</span>`+(bits.length?`<small>${esc(bits.join(" · "))}</small>`:"")+(l.note&&!(l.auto&&ME.role==="player")?`<small>« ${esc(l.note)} »</small>`:"");
 }
@@ -388,14 +389,16 @@ function drawSheet(){
       <div class="field"><label for="f-kind">Action</label><select id="f-kind"><option value="steal">Lui subtiliser un objet</option><option value="plant">Lui glisser un objet à moi</option></select></div>
       <div id="f-items"></div>`:"";
     const fields=stealForm||
+      (sk?.pick?`<div class="field"><span>${esc(sk.targetLabel)} (<b id="pick-n">0</b>/${sk.pick.n})</span><div class="who">${ROSTER.players.filter(p=>p.id!==ME.cid).map(p=>`<button class="btn" type="button" data-act="pickp" data-v="${p.id}" aria-pressed="false">${esc(p.tile)}</button>`).join("")}</div></div>`:"")+
       (F.includes("target")?`<div class="field"><label for="f-target">${esc(sk?.targetLabel||"Cible (joueur)")}</label><select id="f-target"><option value="">${none("target")}</option>${opts}</select></div>`:"")+
       (F.includes("place")?`<div class="field"><label for="f-place">${esc(sk?.placeLabel||"Salle annexe")}</label><select id="f-place"><option value="">${none("place")}</option>${zs}</select></div>`:"")+
       (F.includes("note")?`<div class="field"><label for="f-note">${esc(sk?.noteLabel||"Précisions")}</label><textarea id="f-note"></textarea></div>`:"");
     b=`<div class="eyebrow">${sk?"Compétence":"Demande"}</div><h3>${esc(sk?sk.n:"Autre demande au MJ")}</h3>${sk?`<p>${esc(sk.d)}</p>`:""}
       ${fields}
       ${sk&&sk.max?`<p style="font-size:14px;color:var(--muted)">Cet usage sera décompté tout de suite.</p>`:""}
-      <div class="btns"><button class="btn ghost" data-act="close">Annuler</button><button class="btn go" data-act="send">Envoyer au MJ</button></div>`;
+      <div class="btns"><button class="btn ghost" data-act="close">Annuler</button><button class="btn go" data-act="send">${sk?.pick?"Utiliser":"Envoyer au MJ"}</button></div>`;
   }
+  if(sheet.t==="result")b=`<div class="eyebrow">${esc(sheet.title)}</div><h3>${esc(sheet.names)}</h3><p>${esc(sheet.text)}</p><p class="hint">Tu retrouves cette réponse dans « Mes demandes ».</p><div class="btns"><button class="btn go" data-act="close">Fermer</button></div>`;
   $("sheet").innerHTML=`<div class="scrim" data-scrim><div class="sheet" role="dialog">${b}</div></div>`;
   if(sheet.t==="use"&&sheet.i>=0&&ME.data.skills[sheet.i].mode==="steal")refreshItems();
 }
@@ -477,6 +480,9 @@ document.addEventListener("click",e=>{
     case "accept":answerReq(sheet.id,"done",$("f-reply").value.trim());closeSheet();break;
     case "refuse":answerReq(sheet.id,"refused",$("f-reply").value.trim());closeSheet();break;
     case "use":openSheet({t:"use",i:+i});break;
+    case "pickp":{const n=ME.data.skills[sheet.i].pick.n,p=sheet.picked=sheet.picked||[],at=p.indexOf(v);
+      if(at>-1)p.splice(at,1);else if(p.length>=n){toast(`Tu as déjà choisi ${n} joueurs : touches-en un pour l'enlever.`);break}else p.push(v);
+      bt.setAttribute("aria-pressed",at<0);$("pick-n").textContent=p.length;break}
     case "usenow":{
       const k=+i,sk=ME.data.skills[k];
       if(!CONFIGURED){toast("Base de données non configurée.");break}
@@ -506,6 +512,9 @@ document.addEventListener("click",e=>{
       }
       if(sk&&sk.max&&used(ME.cid,f.si)>=sk.max){toast("Plus d'usage disponible.");closeSheet();break}
       if(!CONFIGURED){toast("Base de données non configurée.");break}
+      if(sk?.pick){const p=[...(sheet.picked||[])].sort();   // réponse immédiate sur un groupe
+        if(p.length!==sk.pick.n){toast(`Choisis ${sk.pick.n} joueurs.`);break}
+        f.targets=p;f.reply=sk.pick.table[p.join(",")]?sk.pick.yes:sk.pick.no;sendRequest(f);openSheet({t:"result",title:sk.n,names:tnames(f),text:f.reply});break}
       if(sk?.answers){f.reply=sk.answers[f.target]||"Ton frère ne t'en avait jamais parlé.";sendRequest(f);closeSheet();toast(`${pname(f.target)} : ${f.reply}`);break}
       sendRequest(f);closeSheet();toast("Demande envoyée au MJ");break}
     case "dismiss":deleteDoc(doc(db,"notices",v)).catch(fail);break;

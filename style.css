@@ -137,3 +137,5 @@ button.req{min-height:56px}
 
 .big.undo{border-color:var(--brass)}
 .alertbox{position:sticky;top:8px;z-index:5;box-shadow:0 4px 16px rgba(0,0,0,.5)}
+.who .btn[aria-pressed="true"]{background:var(--brass);border-color:var(--brass);color:#1a1608}
+.field .btn{color:var(--bone)}
