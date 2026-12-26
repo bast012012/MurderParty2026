@@ -4,7 +4,7 @@ import {getFirestore,doc,collection,onSnapshot,setDoc,addDoc,updateDoc,writeBatc
   from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 
 /* ---------- ÉTAT ---------- */
-const VERSION="v0.11.4";
+const VERSION="v0.11.5";
 const CONFIGURED=firebaseConfig.apiKey&&!String(firebaseConfig.apiKey).startsWith("COLLER");
 let db,stateRef,logCol,noticeCol;
 let ROSTER=null;            // { players:[{id,tile}], zones:[{id,name}] } (public)
@@ -17,6 +17,9 @@ const $=id=>document.getElementById(id);
 const esc=t=>String(t??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const pname=cid=>ROSTER.players.find(p=>p.id===cid)?.tile||cid;
 const tnames=l=>l.targets?.length?l.targets.map(pname).join(", "):l.target?pname(l.target):"";   // un ou plusieurs joueurs visés
+const waiting=l=>l.due>Date.now();   // réponse automatique pas encore arrivée
+const hhmm=x=>new Date(x).toLocaleTimeString("fr-FR",{hour:"2-digit",minute:"2-digit"});
+const repLabel=l=>l.due?`Réponse automatique de ${hhmm(l.due)}`:"Réponse";
 const zname=id=>ROSTER.zones.find(z=>z.id===id)?.name||"";
 const skey=(cid,i)=>`${cid}_${i}`;
 const used=(cid,i)=>ST.skills[skey(cid,i)]||0;
@@ -150,7 +153,7 @@ function historyText(){
   const lines=[...LOG].reverse().map(l=>{
     if(l.kind!=="req")return `${fmt(l)}  ${l.text}`;
     const bits=[pname(l.cid),l.skill||"Demande libre"];if(tnames(l))bits.push("→ "+tnames(l));if(l.place)bits.push(zname(l.place));
-    return `${fmt(l)}  ${bits.join(" · ")}${l.note?` « ${l.note} »`:""} [${STAT[l.status]||""}]${l.reply?` Réponse : ${l.reply}`:""}`;
+    return `${fmt(l)}  ${bits.join(" · ")}${l.note?` « ${l.note} »`:""} [${STAT[l.status]||""}]${l.reply?` ${repLabel(l)} : ${l.reply}`:""}`;
   });
   return "Murder Party 2026 - historique\n\n"+lines.join("\n")+"\n";
 }
@@ -201,16 +204,23 @@ function refreshItems(){
   else h=`<div class="field"><label for="f-item">${steal?"Objet à subtiliser":"Objet à glisser"}</label><select id="f-item"><option value="">Choisis…</option>${names.map((n,i)=>`<option value="${i}">${steal?esc(ST.hint[n]||"Un objet que tu ne distingues pas bien"):esc(n)}</option>`).join("")}</select></div>`;
   box.innerHTML=h;
 }
+const groups=si=>LOG.filter(l=>l.kind==="req"&&l.si===si&&l.targets?.length&&l.status!=="refused").map(l=>l.targets);   // groupes déjà testés
 function sendRequest(f){
   const cid=ME.cid,sk=f.si>=0?ME.data.skills[f.si]:null,b=writeBatch(db);
   const counted=!!(sk&&sk.max>0);
-  b.set(doc(logCol),{t:serverTimestamp(),kind:"req",cid,si:sk?f.si:null,skill:sk?sk.n:null,target:f.target||"",...(f.targets?{targets:f.targets}:{}),place:f.place||"",note:f.note||"",auto:!!f.auto,status:f.reply!=null?"done":"pending",reply:f.reply||"",counted});
-  if(f.reply!=null)b.set(doc(noticeCol),{t:serverTimestamp(),to:cid,text:`${sk.n} (${tnames(f)}) : ${f.reply}`});   // réponse automatique
+  b.set(doc(logCol),{t:serverTimestamp(),kind:"req",cid,si:sk?f.si:null,skill:sk?sk.n:null,target:f.target||"",...(f.targets?{targets:f.targets}:{}),place:f.place||"",note:f.note||"",auto:!!f.auto,status:f.reply!=null?"done":"pending",reply:f.reply||"",...(f.due?{due:f.due}:{}),counted});
+  if(f.reply!=null)b.set(doc(noticeCol),{t:serverTimestamp(),to:cid,...(f.due?{due:f.due}:{}),text:`${sk.n} (${tnames(f)}) : ${f.reply}`});   // réponse automatique
   if(counted)b.set(stateRef,{skills:{[skey(cid,f.si)]:increment(1)}},{merge:true});
   commit(b);
 }
 
 /* ---------- ÉCOUTE TEMPS RÉEL ---------- */
+let dueTimer=0;
+function watchDue(){   // joueur : affiche une réponse automatique à l'heure prévue
+  clearTimeout(dueTimer);
+  const n=NOTICES.filter(waiting).sort((a,b)=>a.due-b.due)[0];if(!n)return;
+  dueTimer=setTimeout(()=>{if(!waiting(n)){draw();toast(n.text,null,true)}watchDue()},n.due-Date.now()+200);
+}
 function listen(){
   onSnapshot(stateRef,snap=>{
     const d=snap.data()||{};ST={skills:d.skills||{},items:d.items||{},inv:d.inv||{},desc:d.desc||{},hint:d.hint||{}};
@@ -233,13 +243,13 @@ function listen(){
     document.addEventListener("visibilitychange",async()=>{
       if(document.visibilityState!=="visible")return;
       try{const s=await getDocs(query(noticeCol,where("to","==",ME.cid)));
-        NOTICES=s.docs.map(d=>({id:d.id,...d.data()})).sort((a,b)=>ms(b)-ms(a));draw();if(NOTICES.length)window.scrollTo(0,0)}catch(e){}
+        NOTICES=s.docs.map(d=>({id:d.id,...d.data()})).sort((a,b)=>ms(b)-ms(a));draw();watchDue();if(NOTICES.some(n=>!waiting(n)))window.scrollTo(0,0)}catch(e){}
     });
     let firstN=true;
     onSnapshot(query(noticeCol,where("to","==",ME.cid)),snap=>{
-      snap.docChanges().forEach(ch=>{if(!firstN&&ch.type==="added"&&!ch.doc.metadata.hasPendingWrites)toast(ch.doc.data().text,null,true)});
+      snap.docChanges().forEach(ch=>{if(!firstN&&ch.type==="added"&&!ch.doc.metadata.hasPendingWrites&&!waiting(ch.doc.data()))toast(ch.doc.data().text,null,true)});
       firstN=false;
-      NOTICES=snap.docs.map(d=>({id:d.id,...d.data()})).sort((a,b)=>ms(b)-ms(a));draw();
+      NOTICES=snap.docs.map(d=>({id:d.id,...d.data()})).sort((a,b)=>ms(b)-ms(a));draw();watchDue();
     },e=>console.error(e));
   }
   const q=ME.role==="mj"?query(logCol,orderBy("t","desc"),limit(400)):query(logCol,where("cid","==",ME.cid));
@@ -292,7 +302,8 @@ function reqLines(l){
 const STAT={pending:"En attente",done:"Traité",refused:"Refusé"};
 
 /* ---------- VUE JOUEUR ---------- */
-const noticesHtml=()=>NOTICES.length?`<div class="alertbox">${NOTICES.map(n=>`<div class="al"><span>${esc(n.text)}</span><button class="vu" data-act="dismiss" data-v="${n.id}">Vu</button></div>`).join("")}</div>`:"";
+const shownNotices=()=>NOTICES.filter(n=>!waiting(n));
+const noticesHtml=()=>shownNotices().length?`<div class="alertbox">${shownNotices().map(n=>`<div class="al"><span>${esc(n.text)}</span><button class="vu" data-act="dismiss" data-v="${n.id}">Vu</button></div>`).join("")}</div>`:"";
 function drawPlayer(){
   const c=ME.data,mine=LOG.filter(l=>l.kind==="req");
   $("main").innerHTML=`<div class="top"><h2>${esc(c.name)}</h2></div>
@@ -300,7 +311,7 @@ function drawPlayer(){
   ${noticesHtml()}${invCard(c.id,false)}${skillCard(c,false)}
   <button class="big z" data-act="use" data-i="-1"><b>Autre demande au MJ</b><span>Une action qui n'est pas une compétence</span></button>
   <div class="sec">Mes demandes</div>
-  <div class="list">${mine.length?mine.map(l=>`<div class="req ${l.status}"><time>${when(l)}</time><div class="b">${reqLines(l)}${l.reply?`<small class="rep">MJ : ${esc(l.reply)}</small>`:""}</div><span class="chip ${l.status}">${STAT[l.status]||""}</span></div>`).join(""):`<div class="empty">Aucune demande pour l'instant.</div>`}</div>
+  <div class="list">${mine.length?mine.map(l=>{const st=waiting(l)?"pending":l.status;return `<div class="req ${st}"><time>${when(l)}</time><div class="b">${reqLines(l)}${waiting(l)?`<small>Réponse à ${hhmm(l.due)}</small>`:l.reply?`<small class="rep">${l.due?"Réponse":"MJ"} : ${esc(l.reply)}</small>`:""}</div><span class="chip ${st}">${STAT[st]||""}</span></div>`}).join(""):`<div class="empty">Aucune demande pour l'instant.</div>`}</div>
   ${infoCards(c)}
   <button class="small" data-act="logout">Changer de code · ${VERSION}</button>`;
 }
@@ -343,7 +354,7 @@ function drawMJ(){
   $("main").innerHTML=h;
 }
 function reqRow(l){
-  return `<button class="req ${l.status}" data-act="req" data-v="${l.id}"><time>${when(l)}</time><div class="b">${reqLines(l)}${l.reply?`<small class="rep">Réponse : ${esc(l.reply)}</small>`:""}</div><span class="chip ${l.status}">${STAT[l.status]||""}</span></button>`;
+  return `<button class="req ${l.status}" data-act="req" data-v="${l.id}"><time>${when(l)}</time><div class="b">${reqLines(l)}${l.reply?`<small class="rep">${repLabel(l)} : ${esc(l.reply)}</small>`:""}</div><span class="chip ${l.status}">${STAT[l.status]||""}</span></button>`;
 }
 function spotRow(s){
   const st=ST.items[s.id];let cls="spot",sub=s.k==="obj"?`<small>${esc(s.place)}</small>`:"";
@@ -377,7 +388,7 @@ function drawSheet(){
     if(!l){sheet=null;return drawSheet()}
     b=`<div class="eyebrow">${when(l)} · ${esc(STAT[l.status]||"")}</div><h3>${esc(pname(l.cid))}</h3><div class="req" style="border:0;padding:0;background:none"><div class="b">${reqLines(l)}</div></div>`+
       (l.status==="pending"?`<div class="field"><label for="f-reply">Réponse au joueur (facultatif)</label><textarea id="f-reply"></textarea></div><div class="btns"><button class="btn no" data-act="refuse">Refuser</button><button class="btn go" data-act="accept">Traité</button></div><button class="btn ghost" data-act="close">Plus tard</button>`
-      :`${l.reply?`<p>Réponse : ${esc(l.reply)}</p>`:""}<div class="btns"><button class="btn go" data-act="close">Fermer</button></div>`);
+      :`${l.reply?`<p>${repLabel(l)} : ${esc(l.reply)}</p>`:""}<div class="btns"><button class="btn go" data-act="close">Fermer</button></div>`);
   }
   if(sheet.t==="use"){
     const sk=sheet.i>=0?ME.data.skills[sheet.i]:null;
@@ -389,16 +400,15 @@ function drawSheet(){
       <div class="field"><label for="f-kind">Action</label><select id="f-kind"><option value="steal">Lui subtiliser un objet</option><option value="plant">Lui glisser un objet à moi</option></select></div>
       <div id="f-items"></div>`:"";
     const fields=stealForm||
-      (sk?.pick?`<div class="field"><span>${esc(sk.targetLabel)} (<b id="pick-n">0</b>/${sk.pick.n})</span><div class="who">${ROSTER.players.filter(p=>p.id!==ME.cid).map(p=>`<button class="btn" type="button" data-act="pickp" data-v="${p.id}" aria-pressed="false">${esc(p.tile)}</button>`).join("")}</div></div>`:"")+
+      (sk?.pick?`<div class="field"><span>${esc(sk.targetLabel)} (<b id="pick-n">0</b>/${sk.pick.n})</span><div class="who">${ROSTER.players.filter(p=>p.id!==ME.cid).map(p=>`<button class="btn" type="button" data-act="pickp" data-v="${p.id}" aria-pressed="false">${esc(p.tile)}</button>`).join("")}</div>${groups(sheet.i).length?`<span>Déjà testés : ${esc([...new Set(groups(sheet.i).flat())].map(pname).join(", "))}. Tu ne peux en reprendre qu'un.</span>`:""}</div>`:"")+
       (F.includes("target")?`<div class="field"><label for="f-target">${esc(sk?.targetLabel||"Cible (joueur)")}</label><select id="f-target"><option value="">${none("target")}</option>${opts}</select></div>`:"")+
       (F.includes("place")?`<div class="field"><label for="f-place">${esc(sk?.placeLabel||"Salle annexe")}</label><select id="f-place"><option value="">${none("place")}</option>${zs}</select></div>`:"")+
       (F.includes("note")?`<div class="field"><label for="f-note">${esc(sk?.noteLabel||"Précisions")}</label><textarea id="f-note"></textarea></div>`:"");
     b=`<div class="eyebrow">${sk?"Compétence":"Demande"}</div><h3>${esc(sk?sk.n:"Autre demande au MJ")}</h3>${sk?`<p>${esc(sk.d)}</p>`:""}
       ${fields}
-      ${sk&&sk.max?`<p style="font-size:14px;color:var(--muted)">Cet usage sera décompté tout de suite.</p>`:""}
+      ${sk&&sk.max?`<p style="font-size:14px;color:var(--muted)">Cet usage sera décompté tout de suite.${sk.pick?` La réponse arrivera dans ${sk.pick.delay} minutes.`:""}</p>`:""}
       <div class="btns"><button class="btn ghost" data-act="close">Annuler</button><button class="btn go" data-act="send">${sk?.pick?"Utiliser":"Envoyer au MJ"}</button></div>`;
   }
-  if(sheet.t==="result")b=`<div class="eyebrow">${esc(sheet.title)}</div><h3>${esc(sheet.names)}</h3><p>${esc(sheet.text)}</p><p class="hint">Tu retrouves cette réponse dans « Mes demandes ».</p><div class="btns"><button class="btn go" data-act="close">Fermer</button></div>`;
   $("sheet").innerHTML=`<div class="scrim" data-scrim><div class="sheet" role="dialog">${b}</div></div>`;
   if(sheet.t==="use"&&sheet.i>=0&&ME.data.skills[sheet.i].mode==="steal")refreshItems();
 }
@@ -481,7 +491,8 @@ document.addEventListener("click",e=>{
     case "refuse":answerReq(sheet.id,"refused",$("f-reply").value.trim());closeSheet();break;
     case "use":openSheet({t:"use",i:+i});break;
     case "pickp":{const n=ME.data.skills[sheet.i].pick.n,p=sheet.picked=sheet.picked||[],at=p.indexOf(v);
-      if(at>-1)p.splice(at,1);else if(p.length>=n){toast(`Tu as déjà choisi ${n} joueurs : touches-en un pour l'enlever.`);break}else p.push(v);
+      if(at>-1)p.splice(at,1);else if(p.length>=n){toast(`Tu as déjà choisi ${n} joueurs : touches-en un pour l'enlever.`);break}
+      else if(groups(sheet.i).some(g=>g.includes(v)&&p.some(x=>g.includes(x)))){toast("Tu ne peux reprendre qu'un seul joueur déjà testé.");break}else p.push(v);
       bt.setAttribute("aria-pressed",at<0);$("pick-n").textContent=p.length;break}
     case "usenow":{
       const k=+i,sk=ME.data.skills[k];
@@ -512,9 +523,9 @@ document.addEventListener("click",e=>{
       }
       if(sk&&sk.max&&used(ME.cid,f.si)>=sk.max){toast("Plus d'usage disponible.");closeSheet();break}
       if(!CONFIGURED){toast("Base de données non configurée.");break}
-      if(sk?.pick){const p=[...(sheet.picked||[])].sort();   // réponse immédiate sur un groupe
+      if(sk?.pick){const p=[...(sheet.picked||[])].sort();   // réponse automatique différée sur un groupe
         if(p.length!==sk.pick.n){toast(`Choisis ${sk.pick.n} joueurs.`);break}
-        f.targets=p;f.reply=sk.pick.table[p.join(",")]?sk.pick.yes:sk.pick.no;sendRequest(f);openSheet({t:"result",title:sk.n,names:tnames(f),text:f.reply});break}
+        f.targets=p;f.reply=sk.pick.table[p.join(",")]?sk.pick.yes:sk.pick.no;f.due=Date.now()+sk.pick.delay*60000;sendRequest(f);closeSheet();toast(`Réactif versé : réponse à ${hhmm(f.due)}.`);break}
       if(sk?.answers){f.reply=sk.answers[f.target]||"Ton frère ne t'en avait jamais parlé.";sendRequest(f);closeSheet();toast(`${pname(f.target)} : ${f.reply}`);break}
       sendRequest(f);closeSheet();toast("Demande envoyée au MJ");break}
     case "dismiss":deleteDoc(doc(db,"notices",v)).catch(fail);break;
